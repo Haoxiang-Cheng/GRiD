@@ -5,6 +5,7 @@ import time
 
 import numpy as np
 import torch
+from tqdm import tqdm
 
 from data import Dataset
 from evaluator_new import MetaGraphEvaluator
@@ -33,6 +34,7 @@ def evaluate_final(rule_manager, predictor, metagraphs_by_rel, logger, args):
         alpha=args.alpha,
         pred_num=args.pred_num,
         eval=False,
+        log_results=False,
     )
     logger.info(
         f"KGC Results - MRR {mrr:.4f}\t Hits@1 {hit1:.4f}\t "
@@ -82,12 +84,13 @@ def main():
         sampling_start_time = time.time()
         total_rules = 0
         filtered_rules = 0
+        skipped_relations = 0
 
-        for rel in heads:
+        for rel in tqdm(heads, desc="Sampling and loading rules"):
             if "inv_" not in rel:
-                path_dict, _ = data.sample(rel, args.max_len, args.anchor_num)
+                path_dict, _ = data.sample(rel, args.max_len, args.anchor_num, show_progress=False)
                 if not path_dict:
-                    args.logger.info(f"For {rel}, no path found. Skip this relation.")
+                    skipped_relations += 1
                     continue
                 num_filter, num_total = rule_manager.load_examples(rel, path_dict)
                 total_rules += num_total
@@ -101,14 +104,13 @@ def main():
         if total_rules:
             filter_ratio = round(filtered_rules / total_rules, 4) * 100
             args.logger.info(
-                f"Overall, for dataset {args.dataset}, {filter_ratio}% rules filtered, "
-                f"{total_rules - filtered_rules} rules left."
+                f"Dataset {args.dataset}: filtered {filtered_rules}/{total_rules} rules "
+                f"({filter_ratio}%), {total_rules - filtered_rules} rules left."
             )
+            if skipped_relations:
+                args.logger.info(f"Skipped {skipped_relations} relations with no sampled paths.")
         else:
             args.logger.info(f"No candidate rules were sampled for dataset {args.dataset}.")
-
-        for head in heads:
-            args.logger.info(f"For {head}, Rule Number: {len(rule_manager.rules[head])}")
 
         evaluator = MetaGraphEvaluator(data)
         diffusion = MetagraphDiffusion(

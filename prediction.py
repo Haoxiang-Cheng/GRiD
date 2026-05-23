@@ -37,7 +37,7 @@ class ADJDataset:
             r: sparse.dok_matrix((self.e_num, self.e_num), dtype=bool)
             for r in self.idx2rel.values()
         }
-        print("Init Matrix")
+        print("Init Adjacency Matrix For Prediction...")
         for rdf in fact_rdf:
             h, r, t = parse_triple(rdf)
             tmp_matrices[r][self.ent2idx[h], self.ent2idx[t]] = 1
@@ -305,13 +305,14 @@ class Prediction:
             return grouped
         return defaultdict(list, metagraphs or {})
 
-    def _build_chain_scores(self, rules, rel=None, eval=False):
+    def _build_chain_scores(self, rules, rel=None, eval=False, show_progress=True):
         adj_dataset = self.adj_dataset if not eval else self.adj_dataset_eval
         adj_dataset.update_rule(rules)
         rel_list = list(rules.keys()) if rel is None else [rel.replace("inv_", "")]
         scores = {}
 
-        for rel_name in tqdm(rel_list, desc="Building chain-rule scores"):
+        rel_iter = tqdm(rel_list, desc="Building chain-rule scores") if show_progress else rel_list
+        for rel_name in rel_iter:
             if rel_name not in rules:
                 continue
             rel_out, mat = adj_dataset.rel2adj(rel_name)
@@ -319,7 +320,7 @@ class Prediction:
                 scores[rel_out] = mat
         return scores
 
-    def _build_graph_scores(self, metagraphs, rel=None, eval=False):
+    def _build_graph_scores(self, metagraphs, rel=None, eval=False, show_progress=True):
         adj_dataset = self.adj_dataset if not eval else self.adj_dataset_eval
         csr_mats_by_name = {r: M.tocsr() for r, M in adj_dataset.matrices.items()}
         idx2rel = self.rdict.idx2rel
@@ -327,7 +328,8 @@ class Prediction:
         rel_list = list(mg_by_rel.keys()) if rel is None else [rel.replace("inv_", "")]
         scores = {}
 
-        for rel_name in tqdm(rel_list, desc="Building graph-rule scores"):
+        rel_iter = tqdm(rel_list, desc="Building graph-rule scores") if show_progress else rel_list
+        for rel_name in rel_iter:
             mats, weights = [], []
             for mg in mg_by_rel.get(rel_name, []):
                 key = self._mg_cache_key(mg)
@@ -382,16 +384,31 @@ class Prediction:
             return None
         return rank_indices.item() + 1
 
-    def KGC_combined(self, rules, metagraphs, alpha=0.1, pred_num=None, rel=None, eval=False):
+    def KGC_combined(
+        self,
+        rules,
+        metagraphs,
+        alpha=0.1,
+        pred_num=None,
+        rel=None,
+        eval=False,
+        show_progress=True,
+        log_results=True,
+    ):
         if not 0.0 < float(alpha) < 1.0:
             raise ValueError("alpha must be between 0 and 1 for combined prediction")
 
-        chain_scores = self._build_chain_scores(rules, rel=rel, eval=eval)
-        graph_scores = self._build_graph_scores(metagraphs, rel=rel, eval=eval)
+        chain_scores = self._build_chain_scores(
+            rules, rel=rel, eval=eval, show_progress=show_progress
+        )
+        graph_scores = self._build_graph_scores(
+            metagraphs, rel=rel, eval=eval, show_progress=show_progress
+        )
         all_rels = set(chain_scores) | set(graph_scores)
         combined_scores = {}
 
-        for rel_name in tqdm(all_rels, desc="Fusing scores"):
+        rel_iter = tqdm(all_rels, desc="Fusing scores") if show_progress else all_rels
+        for rel_name in rel_iter:
             combined = self._fuse_scores(
                 chain_scores.get(rel_name),
                 graph_scores.get(rel_name),
@@ -401,7 +418,13 @@ class Prediction:
                 combined_scores[rel_name] = combined
 
         mrr, hit_1, hit_10 = [], [], []
-        for rdf in tqdm(self._target_triples(pred_num, rel, eval), desc="Evaluating combined KGC"):
+        target_triples = self._target_triples(pred_num, rel, eval)
+        triple_iter = (
+            tqdm(target_triples, desc="Evaluating combined KGC")
+            if show_progress
+            else target_triples
+        )
+        for rdf in triple_iter:
             head, relation, tail = parse_triple(rdf)
             if relation not in combined_scores:
                 continue
@@ -421,10 +444,11 @@ class Prediction:
         hit10_val = float(np.mean(hit_10)) if hit_10 else 0.0
         num_eval = len(mrr)
         log_prefix = "Validation" if eval else "Combined"
-        self.logger.info(
-            f"{log_prefix} Results - MRR {mrr_val:.4f}\t "
-            f"Hits@1 {hit1_val:.4f}\t Hits@10 {hit10_val:.4f}"
-        )
+        if log_results:
+            self.logger.info(
+                f"{log_prefix} Results - MRR {mrr_val:.4f}\t "
+                f"Hits@1 {hit1_val:.4f}\t Hits@10 {hit10_val:.4f}"
+            )
         return mrr_val, hit1_val, hit10_val, num_eval
 
     def switch_rel(self, rel):

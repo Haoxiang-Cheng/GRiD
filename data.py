@@ -63,10 +63,11 @@ class Dataset:
         self.heads=sorted([r for r in self.rdict.rel2idx if "inv_" not in r], key=lambda x:len(self.graph_r2hrt[x]), reverse=True)
         self.logger.info(f'Sizes: {[":".join([r, str(len(self.graph_r2hrt[r]))]) for r in self.heads]}')
 
-    def sample(self, r, max_len, anchor_num):
+    def sample(self, r, max_len, anchor_num, show_progress=True):
         samples = random.sample(self.graph_r2hrt[r], anchor_num) if anchor_num<len(self.graph_r2hrt[r]) else self.graph_r2hrt[r]
         path_dict = defaultdict(list)
-        for anchor_h, anchor_r, anchor_t in tqdm(samples):
+        sample_iter = tqdm(samples) if show_progress else samples
+        for anchor_h, anchor_r, anchor_t in sample_iter:
             attempt = 0
             stack = [(anchor_h, anchor_h)]
             path_dict_tmp, expended_node = defaultdict(list), set()

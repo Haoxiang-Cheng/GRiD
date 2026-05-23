@@ -125,19 +125,8 @@ def set_configure():
     parser.add_argument("-a", "--anchor_num", type=int, default=cfg("anchor_num", 500))
     parser.add_argument("--score_id", type=int, default=cfg("score_id", 3))
     parser.add_argument("--rank_id", type=str, default=cfg("rank_id", "1,2"))
-    parser.add_argument(
-        "--ring_insert_between",
-        action="store_true",
-        default=bool(cfg("ring_insert_between", False)),
-    )
-    parser.add_argument(
-        "--ring_insert_prob",
-        type=float,
-        default=cfg("ring_insert_prob", 0.5),
-    )
     parser.add_argument("--graph_num", type=int, default=cfg("graph_num", 50))
 
-    parser.add_argument("--merge_samples", type=int, default=cfg("merge_samples", 30))
     parser.add_argument("--num_nodes", type=int, default=cfg("num_nodes", 5))
     parser.add_argument("--hidden_dim", type=int, default=cfg("hidden_dim", 128))
     parser.add_argument("--time_steps", type=int, default=cfg("time_steps", 500))
@@ -152,21 +141,11 @@ def set_configure():
     parser.add_argument("--rl_iterations", type=int, default=cfg("rl_iterations", 200))
     parser.add_argument("--patience", type=int, default=cfg("patience", 10))
     parser.add_argument(
-        "--min_loss_delta",
-        type=float,
-        default=cfg("min_loss_delta", 0.001),
-    )
-    parser.add_argument(
         "--quality_threshold",
         type=float,
         default=cfg("quality_threshold", 0.05),
     )
     parser.add_argument("--target_ratio", type=float, default=cfg("target_ratio", 1.0))
-    parser.add_argument(
-        "--rl_advantage_clip",
-        type=float,
-        default=cfg("rl_advantage_clip", 5.0),
-    )
 
     parser.add_argument("--pred_num", type=int, default=cfg("pred_num", 100))
     parser.add_argument("--alpha", type=float, default=cfg("alpha", 0.1))
@@ -183,22 +162,6 @@ def set_configure():
         "--model_path",
         type=str,
         default=cfg("model_path", "meta_graph_diffusion_model.pth"),
-    )
-    parser.add_argument(
-        "-rl",
-        "--rule_inv",
-        action="store_true",
-        default=bool(cfg("rule_inv", False)),
-    )
-    parser.add_argument(
-        "--skip_train",
-        action="store_true",
-        default=bool(cfg("skip_train", False)),
-    )
-    parser.add_argument(
-        "--progressive",
-        action="store_true",
-        default=bool(cfg("progressive", False)),
     )
     args = parser.parse_args()
 
@@ -232,6 +195,16 @@ def set_configure():
     for key, value in sorted(vars(args).items()):
         if key != "logger":
             args.logger.info(f"  {key}: {value}")
+
+    args.merge_samples = 30
+    args.min_loss_delta = 0.001
+    args.progressive = False
+    args.ring_insert_between = False
+    args.ring_insert_prob = 0.5
+    args.rl_advantage_clip = 5.0
+    args.rule_inv = False
+    args.skip_train = False
+
     return args
 
 

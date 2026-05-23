@@ -473,6 +473,6 @@ class MetagraphDiffusion:
         self.total_gen_count += len(results)
         
         if self.logger:
-            self.logger.info(f"Generation for {head_rel_name} took {duration:.4f}s")
+            self.logger.debug(f"Generation for {head_rel_name} took {duration:.4f}s")
         
         return results, trajectories

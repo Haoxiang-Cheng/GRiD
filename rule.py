@@ -28,12 +28,13 @@ class RuleManager:
         return support >= threshold
 
 
-    def load_examples(self, rel, path_dict):
+    def load_examples(self, rel, path_dict, show_progress=False):
         """
         Load sampled rules into self.rules
         """
         num_fliter = 0 ; num_total = 0
-        for rel_path in tqdm(path_dict, desc=f"Calculate scores and loading rules for {rel}"):
+        rel_paths = tqdm(path_dict, desc=f"Calculate scores and loading rules for {rel}") if show_progress else path_dict
+        for rel_path in rel_paths:
             if not (len(rel_path)==1 and rel_path[0] == rel):
                 if tuple(rel_path) not in self.rules[rel]:
                     num_total+=1
@@ -43,8 +44,6 @@ class RuleManager:
                         continue
                     self.rules[rel][tuple(rel_path)] = (supp,conf,cov,pca) 
         self.rules[rel] = dict(sorted(self.rules[rel].items(), key=lambda x: x[1][1]+x[1][2], reverse=True))
-        filter_ratio = round(num_fliter / num_total, 4) * 100 if num_total else 0.0
-        self.logger.info(f"For {rel}, {filter_ratio}% rules filtered, {num_total-num_fliter} rules left.")
         return num_fliter, num_total
 
     def transform_inverse_rules(self, inv_rel):
@@ -59,10 +58,12 @@ class RuleManager:
     def merge_rules_to_metagraphs(self, graph_num = 500):
         metagraphs_by_size = defaultdict(list)
         total_num = 0;filter_num = 0
-        for head in self.heads:
+        active_heads = [head for head in self.heads if self.rules[head] != {}]
+        total_steps = len(active_heads) * graph_num
+        progress = tqdm(total=total_steps, desc="Generating metagraphs")
+        for head in active_heads:
             # rule_num = len(self.rules[head])
-            if self.rules[head] == {}: continue
-            for _ in tqdm(range(graph_num),desc = f"Generating metagraphs for {head}"):
+            for _ in range(graph_num):
                 graph_type = random.choice(['linear', 'branch', 'edge_cycle', 'node_cycle'])
                 candidate_rules = random.choices(list(self.rules[head].items()), 
                                                  weights = [i[1]+i[2] for i in self.rules[head].values()], k=2)
@@ -92,11 +93,14 @@ class RuleManager:
                     size = mg['adjacency_matrix'].shape[0]
                     metagraphs_by_size[size].append(mg)
                     total_num += 1
+                progress.update(1)
+        progress.close()
     
-        for key in metagraphs_by_size:
-            self.logger.info(f"Size {key}: {len(metagraphs_by_size[key])} metagraphs generated.")
-        if total_num > 0:
-            self.logger.info(f"Filter {round(filter_num/max(1,total_num),4)*100}% low quality metagraphs")
+        size_stats = {key: len(metagraphs_by_size[key]) for key in sorted(metagraphs_by_size)}
+        self.logger.info(
+            f"Initial metagraph generation complete: {total_num} generated, "
+            f"{filter_num} low-quality candidates filtered, size distribution: {size_stats}"
+        )
         return metagraphs_by_size
 
     def _padding_chain(self,seq):

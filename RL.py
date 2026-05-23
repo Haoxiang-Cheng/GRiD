@@ -165,7 +165,7 @@ class ReinforcementLearningTrainer:
                     break
             
             # 3. Calculate rewards
-            rewards, reward_summary = self.compute_rl_reward(batch_generated)
+            rewards, _ = self.compute_rl_reward(batch_generated)
 
             # 4. Policy Update
             loss_val = 0.0
@@ -194,8 +194,11 @@ class ReinforcementLearningTrainer:
             total_rl_time += iter_duration
 
             if self.logger:
-                self.logger.info(f"Iter {iteration+1}: Added {num_added} MG | Avg Reward {reward_summary:.4f} | "
-                                 f"Policy Loss {loss_val:.4f} | MRR {current_metrics[0]:.4f} | Best MRR {self.best_metrics[0]:.4f} | Time {iter_duration:.4f}s")
+                self.logger.info(
+                    f"Iter {iteration+1}: Added {num_added} MG | "
+                    f"MRR {current_metrics[0]:.4f} | Best MRR {self.best_metrics[0]:.4f} | "
+                    f"Time {iter_duration:.4f}s"
+                )
 
         if self.rl_epochs > 0:
             avg_rl_time = total_rl_time / self.rl_epochs
@@ -205,7 +208,7 @@ class ReinforcementLearningTrainer:
 
         if self.logger:
             self.logger.info(f"RL training finished. Best combined validation MRR achieved: {self.best_metrics[0]:.4f}")
-        self.logger.info("RL Loss History: " + ", ".join([f"{loss:.4f}" for loss in self.loss_history]))
+            self.logger.debug("RL Loss History: " + ", ".join([f"{loss:.4f}" for loss in self.loss_history]))
         return training_metagraphs
 
     def update_diffusion_with_reward(self, rewards: List[float], trajectories: List[Dict[str, torch.Tensor]]) -> float:
@@ -260,6 +263,8 @@ class ReinforcementLearningTrainer:
                 alpha=self.args.alpha,
                 eval=True,
                 pred_num=self.eval_pred_num,
+                show_progress=False,
+                log_results=False,
             )
             return (mrr, hit1, hit10)
         except Exception as e:
@@ -308,14 +313,10 @@ class ReinforcementLearningTrainer:
         # 2. Generate new metagraphs for each relation as needed
         rules_per_rel = {rel: len(bodies) for rel, bodies in rules.items()}
         total_generated = 0
-        for rel, rule_count in rules_per_rel.items():
-            if rule_count == 0:
-                continue
-            
+        active_rules = [(rel, rule_count) for rel, rule_count in rules_per_rel.items() if rule_count > 0]
+        for rel, rule_count in tqdm(active_rules, desc="Final metagraph generation"):
             # Generate at most 20 per relation
             num_to_generate = 20
-            if self.logger:
-                self.logger.info(f"Generating up to {num_to_generate} new metagraphs for relation '{rel}'...")
             
             # Use generate_and_evaluate_metagraphs for generation and evaluation
             # Increase request count appropriately to compensate for filtered ones
@@ -334,13 +335,12 @@ class ReinforcementLearningTrainer:
                     collected_count += 1
             
             total_generated += collected_count
-            if self.logger:
-                self.logger.info(f"Collected {collected_count} new unique metagraphs for relation '{rel}'.")
 
         total_final = sum(len(v) for v in final_by_size.values())
         if self.logger:
             self.logger.info(f"Final generation complete. Total metagraphs: {total_final} "
-                             f"(merged: {training_count}, newly generated: {total_generated}).")
+                             f"(merged: {training_count}, newly generated: {total_generated} "
+                             f"from {len(active_rules)} relations).")
             size_stats = {k: len(v) for k, v in final_by_size.items()}
             self.logger.info(f"Final metagraph size distribution: {size_stats}")
 
