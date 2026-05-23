@@ -258,8 +258,11 @@ class MetagraphDiffusion:
                 x0[:size, :size] = sub
                 x0_cats.append(x0)
 
-                score_dict = mg.get("scores", mg)
-                quality = score_dict.get("confidence", 0.0) + score_dict.get("coverage", 0.0)
+                if "score" in mg and isinstance(mg["score"], (list, tuple)) and len(mg["score"]) >= 3:
+                    quality = float(mg["score"][1]) + float(mg["score"][2])
+                else:
+                    score_dict = mg.get("scores", mg)
+                    quality = score_dict.get("confidence", 0.0) + score_dict.get("coverage", 0.0)
                 quals.append(quality)
                 sizes.append(size)
                 head_rel_ids.append(head_id)

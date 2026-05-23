@@ -1,18 +1,14 @@
 import torch
 import numpy as np
-import matplotlib.pyplot as plt
 from collections import defaultdict
 from tqdm import tqdm
 import time
 import copy
-import os
 import hashlib
 import random
-import json
 from typing import List, Dict, Any
-from metagraph_diffusion import has_community_structure
 
-from utils import _plot_loss_curve, origize_by_size 
+from utils import origize_by_size
 
 
 class ReinforcementLearningTrainer:
@@ -47,7 +43,7 @@ class ReinforcementLearningTrainer:
         
         # Recording and caching
         self.metrics_history = []
-        self.best_metrics = (0, 0, 0, 0, 0, 0)
+        self.best_metrics = (0, 0, 0)
         self.loss_history = []
         self.metagraph_eval_cache = {}
         self._reward_baseline = None
@@ -56,47 +52,21 @@ class ReinforcementLearningTrainer:
         
         self.avg_rl_time = 0.0
 
-    def _aggregate_scores(self, vals, mode="mean"):
-        if not vals:
-            return 0.0
-        arr = np.array(list(vals), dtype=float)
-        if mode == "sum":
-            return float(np.sum(arr))
-        if mode == "max":
-            return float(np.max(arr))
-        if mode == "median":
-            return float(np.median(arr))
-        return float(np.mean(arr))
-
     def compute_rl_reward(self, generated_metagraphs):
         """Calculate reward for each graph based on generated metagraph list, return reward list and summary value."""
         if not generated_metagraphs:
             return [], 0.0
 
         rewards: List[float] = []
-        # Reward source fixed to metagraph's own quality score
         for mg in generated_metagraphs:
             support, confidence, coverage, pca_conf = mg['score']
-            A = mg.get('adjacency_matrix')
-            # 1. Functional Reward
-            functional_reward = 0.0
             if support > 0:
-                smooth_support = np.log1p(support)
-                # Use epsilon to avoid zero product
-                functional_reward = (smooth_support * (confidence + 1e-6) * (coverage + 1e-6) * (pca_conf + 1e-6)) ** (1/4)
+                reward = (max(coverage, 0.0) * max(confidence, 0.0) * max(pca_conf, 0.0)) ** (1 / 3)
+            else:
+                reward = 0.0
+            rewards.append(float(reward))
 
-            # 2. Structural Reward/Penalty
-            structure_penalty = 0.0
-            # Use existing community detection function for penalty
-            if has_community_structure(A): # Assuming already imported from metagraph_diffusion.py
-                structure_penalty = -0.2 # Give clear negative feedback
-
-            # Simple connectivity reward (can implement a more complex version)
-            connectivity_reward = 0.1 if (A >= 0).sum() > (A.shape[0] - 1) else 0.0
-            quality_score = 0.8 * functional_reward + 0.2 * (structure_penalty + connectivity_reward)
-            rewards.append(quality_score)
-
-        summary = self._aggregate_scores(rewards, "mean") if rewards else 0.0
+        summary = float(np.mean(rewards)) if rewards else 0.0
         return rewards, summary
     
     def generate_and_evaluate_metagraphs(self, rel: str, num_samples: int) -> List[Dict]:
@@ -106,7 +76,7 @@ class ReinforcementLearningTrainer:
             initial_generated_metagraphs, initial_trajectories = self.diffusion.generate_for_relation(
                 head_rel_name=rel,
                 num_samples=num_samples, 
-                quality_threshold=self.quality_threshold
+                quality_threshold=0.0
             )
             
             # 2. Evaluate each metagraph and filter
@@ -153,7 +123,7 @@ class ReinforcementLearningTrainer:
         except Exception as e:
             if self.logger:
                 self.logger.warning(f"An error occurred in generate_and_evaluate_metagraphs for rel '{rel}': {e}")
-            return []
+            return [], []
 
     def rl_fine_tuning(self, training_metagraphs: Dict[int, List[Dict]]):
         """
@@ -207,7 +177,7 @@ class ReinforcementLearningTrainer:
             num_added = 0
             generated_by_size = origize_by_size(batch_generated)
             for size, mgs in generated_by_size.items():
-                high_quality_mgs = [mg for mg in mgs if mg.get('scores', {}).get('support', 0) > 0]
+                high_quality_mgs = [mg for mg in mgs if mg.get('score', (0,))[0] > 0]
                 if size not in training_metagraphs:
                     training_metagraphs[size] = []
                 training_metagraphs[size].extend(high_quality_mgs)
@@ -234,7 +204,7 @@ class ReinforcementLearningTrainer:
                 self.logger.info(f"Average RL time per epoch: {avg_rl_time:.4f}s")
 
         if self.logger:
-            self.logger.info(f"RL training finished. Best Metagraph MRR achieved: {self.best_metrics[0]:.4f}")
+            self.logger.info(f"RL training finished. Best combined validation MRR achieved: {self.best_metrics[0]:.4f}")
         self.logger.info("RL Loss History: " + ", ".join([f"{loss:.4f}" for loss in self.loss_history]))
         return training_metagraphs
 
@@ -280,35 +250,22 @@ class ReinforcementLearningTrainer:
             return 0.0
 
     def evaluate_current_performance(self, metagraphs):
-        """Evaluate current metagraph set's performance on KGC task."""
+        """Evaluate current metagraph set with the final combined KGC scorer."""
         try:
-            mrr, hit1, hit10, mrr_p, hit1_p, hit10_p, _ = self.predictor.KGC_metagraph(
-                metagraphs, eval=True, pred_num=self.eval_pred_num
+            if self.rule_manager is None:
+                return (0, 0, 0)
+            mrr, hit1, hit10, _ = self.predictor.KGC_combined(
+                self.rule_manager.rules,
+                metagraphs,
+                alpha=self.args.alpha,
+                eval=True,
+                pred_num=self.eval_pred_num,
             )
-            return (mrr, hit1, hit10, mrr_p, hit1_p, hit10_p)
+            return (mrr, hit1, hit10)
         except Exception as e:
             if self.logger:
-                self.logger.warning(f"Metagraph evaluation failed during training: {e}")
-            return (0, 0, 0, 0, 0, 0)
-
-    def plot_loss_history(self, dataset_name: str = None, save_dir: str = "output"):
-        """Plot and save loss history during RL training."""
-        try:
-            if not self.loss_history:
-                return None
-            path = _plot_loss_curve(
-                self.loss_history, 
-                dataset_name=dataset_name, 
-                save_dir=save_dir, 
-                rl_start_index=self._rl_start_index
-            )
-            if self.logger:
-                self.logger.info(f"RL loss curve saved to {path}")
-            return path
-        except Exception as e:
-            if self.logger:
-                self.logger.warning(f"Failed to plot loss history: {e}")
-            return None
+                self.logger.warning(f"Combined validation failed during training: {e}")
+            return (0, 0, 0)
     
     def generate_final_metagraphs(self, rules):
         """
@@ -413,8 +370,4 @@ class ReinforcementLearningTrainer:
 
         # --- Phase 2: Reinforcement Learning Fine-tuning ---
         self.training_metagraphs = self.rl_fine_tuning(training_metagraphs)
-
-        # Save training curve plot
-        output_dir = os.path.join("Output/RL/", self.args.dataset)
-        self.plot_loss_history(self.args.dataset, output_dir)
 

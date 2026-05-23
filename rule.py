@@ -21,6 +21,13 @@ class RuleManager:
         self.rules = defaultdict(dict) # rules by head {head:{body:score,body:score}} 
         self.rel2id_map = self.data.rdict.rel2idx
 
+    def _passes_quality(self, support, confidence, coverage, pca_confidence):
+        if support <= 0 or confidence <= 0 or coverage <= 0 or pca_confidence <= 0:
+            return False
+        threshold = float(self.quality_threshold)        
+        return support >= threshold
+
+
     def load_examples(self, rel, path_dict):
         """
         Load sampled rules into self.rules
@@ -31,12 +38,13 @@ class RuleManager:
                 if tuple(rel_path) not in self.rules[rel]:
                     num_total+=1
                     (supp,conf,cov,pca) = self.data.cal_score(rel, rel_path)
-                    if supp*conf*cov* pca ==0 or conf < self.quality_threshold:
+                    if not self._passes_quality(supp, conf, cov, pca):
                         num_fliter+=1
                         continue
                     self.rules[rel][tuple(rel_path)] = (supp,conf,cov,pca) 
         self.rules[rel] = dict(sorted(self.rules[rel].items(), key=lambda x: x[1][1]+x[1][2], reverse=True))
-        self.logger.info(f"For {rel}, {round(num_fliter/num_total,4)*100}% rules filtered, {num_total-num_fliter} rules left.")    
+        filter_ratio = round(num_fliter / num_total, 4) * 100 if num_total else 0.0
+        self.logger.info(f"For {rel}, {filter_ratio}% rules filtered, {num_total-num_fliter} rules left.")
         return num_fliter, num_total
 
     def transform_inverse_rules(self, inv_rel):
@@ -76,7 +84,7 @@ class RuleManager:
                         supp, conf, cov, pca = 0, 0.0, 0.0, 0.0
                         self.logger.warning(f"Error {e}.")
 
-                    if conf < self.quality_threshold:
+                    if not self._passes_quality(supp, conf, cov, pca):
                         filter_num += 1
                         continue
                     
@@ -126,8 +134,6 @@ class RuleManager:
             anchors = (0, len(rel_seq))
             mg.append({'type': 'linear', 'relations': rel_seq, 'anchors': anchors, 'rel_to_idx': rel_to_idx, 'adjacency_matrix': A})       
         return mg
-    
- 
     def _create_branch_metagraph(self, relations_seq):
         """
         Branch graph: add a branch node on the main chain, randomly select a position to add a relation
@@ -206,4 +212,3 @@ class RuleManager:
             mg.append({'type': 'edge_cycle', "anchors": anchors ,'relations': relations, 'rel_to_idx': rel_to_idx, 'adjacency_matrix': A})
 
         return mg
-        

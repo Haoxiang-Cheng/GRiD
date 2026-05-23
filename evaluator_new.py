@@ -15,14 +15,13 @@ class MetaGraphEvaluator:
       4) Perform k rounds of iterative propagation:
             - In each round, for each node u in the graph, based on the current state of all predecessor nodes p
                 and the relation matrix M_r of edge (p, r, u), compute path matrix to u: path(p->u) = node_states[p] @ M_r.
-            - According to 'branch_mode' ('and' or 'or'), aggregate all path(p->u) matrices reaching u
-                (element-wise AND or OR) to get the update for u in current round.
+            - Aggregate all path(p->u) matrices reaching u with element-wise AND.
             - OR operation between the update and old value of node_states[u] to accumulate all possible paths.
       5) After iteration, node_states[end] is the final rule body matrix M_b.
       6) Calculate metrics (support, confidence, etc.) based on M_b and head relation matrix M_h.
     """
 
-    def __init__(self, dataset, branch_mode: str = 'and'):
+    def __init__(self, dataset):
         self.data = dataset
         self.N: int = int(dataset.N)
         
@@ -34,11 +33,6 @@ class MetaGraphEvaluator:
         self.last_body_matrix: Optional[csr_matrix] = None
         self.last_score_matrix: Optional[csr_matrix] = None
         
-        # Branch aggregation semantics: 'and' (default, all branches satisfied) or 'or' (any path suffices)
-        self.branch_mode = str(branch_mode).lower()
-        if self.branch_mode not in ['and', 'or']:
-            raise ValueError("branch_mode must be 'and' or 'or'")
-            
         self.last_anchor: Optional[Tuple[int, int]] = None
 
     # ------------------------ KG Matrix Retrieval (Optimized) ------------------------
@@ -241,15 +235,9 @@ class MetaGraphEvaluator:
 
                 if not incoming_path_mats: continue
 
-                # Aggregate based on branch_mode
-                if self.branch_mode == 'and':
-                    aggregated_mat = incoming_path_mats[0]
-                    for mat in incoming_path_mats[1:]:
-                        aggregated_mat = aggregated_mat.multiply(mat)
-                else: # 'or'
-                    aggregated_mat = incoming_path_mats[0]
-                    for mat in incoming_path_mats[1:]:
-                        aggregated_mat = aggregated_mat + mat
+                aggregated_mat = incoming_path_mats[0]
+                for mat in incoming_path_mats[1:]:
+                    aggregated_mat = aggregated_mat.multiply(mat)
                 
                 # Check if update is needed
                 old_mat = node_states.get(v_idx)

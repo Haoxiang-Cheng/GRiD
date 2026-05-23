@@ -1,17 +1,5 @@
-# GRiD Configuration for Kinship Dataset
-# Optimal parameter configuration file
-
 dataset: kinship
 
-# Rule selection configuration
-rule_selection:
-  # Ranking method: confidence, coverage, conf_cov, pca_confidence
-  ranking_method: pca_confidence
-  
-  # Rule ratio (percentage of total rules)
-  rule_ratio: 0.20
-
-# Training parameters
 training:
   sup_epochs: 2
   lr: 0.001
@@ -20,26 +8,20 @@ training:
   rl_iterations: 200
   patience: 10
 
-# Rule learning parameters
 rule_learning:
   max_len: 3
   anchor_num: 500
   graph_num: 50
-  quality_threshold: 0.1
+  quality_threshold: 2
 
-# Diffusion model parameters
 diffusion:
   time_steps: 500
   hidden_dim: 128
   batch_size: 16
   epochs: 20
 
-# Prediction parameters
 prediction:
   pred_num: 5000
-  combined_topk: 20
 
-# Evaluation parameters
 evaluation:
-  mode: graph_base
   alpha: 0.1
