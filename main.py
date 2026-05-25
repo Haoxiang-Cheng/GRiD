@@ -117,6 +117,7 @@ def main():
         diffusion = MetagraphDiffusion(
             rdict=data.rdict,
             max_timesteps=args.time_steps,
+            sample_timesteps=args.sample_timesteps,
             lr=args.lr,
             logger=args.logger,
             device=args.device,

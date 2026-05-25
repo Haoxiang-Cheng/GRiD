@@ -5,7 +5,7 @@ training:
   lr: 0.001
   rl_lr: 0.00001
   rl_epochs: 10
-  rl_iterations: 200
+  rl_rules_per_relation: 20
   patience: 10
 
 rule_learning:
@@ -19,6 +19,7 @@ diffusion:
   hidden_dim: 128
   batch_size: 16
   generated_density_threshold: 0.15
+  sample_timesteps: 50
   epochs: 20
 
 prediction:
@@ -27,3 +28,6 @@ prediction:
 
 evaluation:
   alpha: 0.1
+
+system:
+  device: "0"

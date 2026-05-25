@@ -33,9 +33,10 @@ class ReinforcementLearningTrainer:
         
         # RL exploration and update hyperparameters
         self.rl_epochs = args.rl_epochs
+        self.rl_rules_per_relation = int(getattr(args, 'rl_rules_per_relation', 20))
         self.generated_density_threshold = args.generated_density_threshold
-        self.rl_max_heads_per_iter = int(getattr(args, 'rl_max_heads_per_iter', 20))
-        self.rl_max_gen_per_iter = int(getattr(args, 'rl_max_gen_per_iter', 600))
+        self.rl_max_heads_per_epoch = int(getattr(args, 'rl_max_heads_per_epoch', 20))
+        self.rl_max_gen_per_epoch = int(getattr(args, 'rl_max_gen_per_epoch', 600))
         self.rl_use_reward_baseline = bool(getattr(args, 'rl_use_reward_baseline', True))
         self.rl_baseline_ema_beta = float(getattr(args, 'rl_baseline_ema_beta', 0.9))
         self.rl_advantage_standardize = bool(getattr(args, 'rl_advantage_standardize', True))
@@ -43,12 +44,11 @@ class ReinforcementLearningTrainer:
         
         # Recording and caching
         self.metrics_history = []
-        self.best_metrics = (0, 0, 0)
         self.loss_history = []
         self.metagraph_eval_cache = {}
         self._reward_baseline = None
         self._rl_start_index = None
-        self._iter_idx = 0
+        self._epoch_idx = 0
         
         self.avg_rl_time = 0.0
 
@@ -123,39 +123,42 @@ class ReinforcementLearningTrainer:
     def rl_fine_tuning(self, training_metagraphs: Dict[int, List[Dict]]):
 
         if self.logger:
-            self.logger.info(f"--- Stage 2: Reinforcement Learning Fine-tuning for {self.rl_epochs} iterations ---")
+            self.logger.info(f"--- Stage 2: Reinforcement Learning Fine-tuning for {self.rl_epochs} epochs ---")
         self._rl_start_index = len(self.metrics_history)
-        self.metrics_history.append(('RL_Start', self.best_metrics))
+        self.metrics_history.append(('RL_Start', None))
 
         total_rl_time = 0.0
 
-        for iteration in range(self.rl_epochs):
+        for epoch in range(self.rl_epochs):
             iter_start_time = time.time()
-            self._iter_idx = iteration
+            self._epoch_idx = epoch
             if self.logger:
-                self.logger.info(f"RL Iteration {iteration + 1}/{self.rl_epochs}")
+                self.logger.info(f"RL Epoch {epoch + 1}/{self.rl_epochs}")
 
             head_pool = list(getattr(self.data, 'heads', [])) or list(training_metagraphs.keys())
-            sample_num = min(len(head_pool)//2+1 , self.rl_max_heads_per_iter)
+            sample_num = min(len(head_pool)//2+1 , self.rl_max_heads_per_epoch)
             head_selected = random.sample(head_pool, min(len(head_pool), sample_num))
             
             batch_generated = []
             batch_trajectories = []
 
-            for head in tqdm(head_selected, desc=f"Iter {iteration+1}: Generating for {len(head_selected)} relations"):
-                new_mgs, new_trajs = self.generate_and_evaluate_metagraphs(rel=head, num_samples=30)
+            for head in tqdm(head_selected, desc=f"Epoch {epoch+1}: Generating for {len(head_selected)} relations"):
+                new_mgs, new_trajs = self.generate_and_evaluate_metagraphs(
+                    rel=head,
+                    num_samples=self.rl_rules_per_relation
+                )
                 if new_mgs:
                     batch_generated.extend(new_mgs)
                     batch_trajectories.extend(new_trajs)
 
-                if len(batch_generated) >= self.rl_max_gen_per_iter:
-                    batch_generated = batch_generated[:self.rl_max_gen_per_iter]
-                    batch_trajectories = batch_trajectories[:self.rl_max_gen_per_iter]
+                if len(batch_generated) >= self.rl_max_gen_per_epoch:
+                    batch_generated = batch_generated[:self.rl_max_gen_per_epoch]
+                    batch_trajectories = batch_trajectories[:self.rl_max_gen_per_epoch]
                     if self.logger:
-                        self.logger.info(f"Reached generation limit ({self.rl_max_gen_per_iter}), stopping for this iteration.")
+                        self.logger.info(f"Reached generation limit ({self.rl_max_gen_per_epoch}), stopping for this epoch.")
                     break
             
-            rewards, _ = self.compute_rl_reward(batch_generated)
+            rewards, avg_reward = self.compute_rl_reward(batch_generated)
 
             loss_val = 0.0
             if rewards:
@@ -171,10 +174,11 @@ class ReinforcementLearningTrainer:
                 training_metagraphs[size].extend(high_quality_mgs)
                 num_added += len(high_quality_mgs)
 
-            current_metrics = self.evaluate_current_performance(training_metagraphs)
-            self.metrics_history.append((f'RL_Iter_{iteration + 1}', current_metrics))
-            if current_metrics[0] > self.best_metrics[0]:
-                self.best_metrics = current_metrics
+            self.metrics_history.append((f'RL_Epoch_{epoch + 1}', {
+                'added_metagraphs': num_added,
+                'avg_reward': avg_reward,
+                'policy_loss': loss_val,
+            }))
 
             iter_end_time = time.time()
             iter_duration = iter_end_time - iter_start_time
@@ -182,8 +186,8 @@ class ReinforcementLearningTrainer:
 
             if self.logger:
                 self.logger.info(
-                    f"Iter {iteration+1}: Added {num_added} MG | "
-                    f"MRR {current_metrics[0]:.4f} | Best MRR {self.best_metrics[0]:.4f} | "
+                    f"Epoch {epoch+1}: Added {num_added} MG | "
+                    f"Avg Reward {avg_reward:.4f} | Policy Loss {loss_val:.4f} | "
                     f"Time {iter_duration:.4f}s"
                 )
 
@@ -194,7 +198,7 @@ class ReinforcementLearningTrainer:
                 self.logger.info(f"Average RL time per epoch: {avg_rl_time:.4f}s")
 
         if self.logger:
-            self.logger.info(f"RL training finished. Best combined validation MRR achieved: {self.best_metrics[0]:.4f}")
+            self.logger.info("RL training finished.")
             self.logger.debug("RL Loss History: " + ", ".join([f"{loss:.4f}" for loss in self.loss_history]))
         return training_metagraphs
 
@@ -234,25 +238,6 @@ class ReinforcementLearningTrainer:
                 self.logger.warning(f"Failed to apply policy update to diffusion model: {e}")
             return 0.0
 
-    def evaluate_current_performance(self, metagraphs):
-        try:
-            if self.rule_manager is None:
-                return (0, 0, 0)
-            mrr, hit1, hit10, _ = self.predictor.KGC_combined(
-                self.rule_manager.rules,
-                metagraphs,
-                alpha=self.args.alpha,
-                eval=True,
-                pred_num=self.eval_pred_num,
-                show_progress=False,
-                log_results=False,
-            )
-            return (mrr, hit1, hit10)
-        except Exception as e:
-            if self.logger:
-                self.logger.warning(f"Combined validation failed during training: {e}")
-            return (0, 0, 0)
-    
     def generate_final_metagraphs(self, rules):
 
         if self.logger:
@@ -325,11 +310,6 @@ class ReinforcementLearningTrainer:
 
         training_metagraphs = copy.deepcopy(initial_metagraphs)
         self.rule_manager = rule_manager
-
-
-        initial_metrics = self.evaluate_current_performance(training_metagraphs)
-        self.metrics_history.append(('Initial', initial_metrics))
-        self.best_metrics = initial_metrics
 
 
         self.logger.info(f"--- Stage 1: Supervised Pre-training for {self.sup_epochs} epochs ---")

@@ -154,10 +154,11 @@ def set_configure():
     parser.add_argument("--lr", type=float, default=cfg("lr", 1e-3))
     parser.add_argument("--rl_lr", type=float, default=cfg("rl_lr", 1e-5))
     parser.add_argument("--rl_epochs", type=int, default=cfg("rl_epochs", 5))
-    parser.add_argument("--rl_iterations", type=int, default=cfg("rl_iterations", 200))
+    parser.add_argument("--rl_rules_per_relation", type=int, default=cfg("rl_rules_per_relation", 20))
     parser.add_argument("--patience", type=int, default=cfg("patience", 10))
     parser.add_argument("--rule_min_support", type=float, default=cfg("rule_min_support", 2.0))
     parser.add_argument("--target_ratio", type=float, default=cfg("target_ratio", 1.0))
+    parser.add_argument("--sample_timesteps", type=int, default=cfg("sample_timesteps", 50))
 
     parser.add_argument("--pred_num", type=int, default=cfg("pred_num", 100))
     parser.add_argument(
@@ -190,6 +191,10 @@ def set_configure():
         raise ValueError("rule_prediction_percentage must be in (0, 1]")
     if int(args.num_runs) < 1:
         raise ValueError("num_runs must be at least 1")
+    if int(args.rl_rules_per_relation) < 1:
+        raise ValueError("rl_rules_per_relation must be at least 1")
+    if int(args.sample_timesteps) < 1:
+        raise ValueError("sample_timesteps must be at least 1")
 
     seed_is_explicit = "seed" in yaml_config or _cli_has_option("--seed")
     n_runs = int(args.num_runs)

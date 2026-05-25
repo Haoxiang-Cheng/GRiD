@@ -11,14 +11,10 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 
-
-
-
 def has_community_structure(adj: np.ndarray,
                             comp_thresh: int = 1,
                             giant_min_ratio: float = 0.6,
                             disconnected_edge_max_ratio: float = 0.25) -> bool:
-
     try:
         A = np.asarray(adj)
         if A.ndim != 2 or A.shape[0] != A.shape[1]:
@@ -166,10 +162,10 @@ class DiffusionBackbone(nn.Module):
         return {"edge_logits": edge_logits, "quality_pred": quality_pred}
 
 class MetagraphDiffusion:
-
     def __init__(self,
                  rdict=None,
                  max_timesteps: int = 200,
+                 sample_timesteps: int = 50,
                  lr: float = 1e-3,
                  logger: Optional[logging.Logger] = None,
                  device: str = "cpu"):
@@ -187,7 +183,7 @@ class MetagraphDiffusion:
         self.optimizer: Optional[optim.Optimizer] = None
 
         self.max_size = 0
-        self.sample_timesteps = min(50, self.num_timesteps)
+        self.sample_timesteps = min(int(sample_timesteps), self.num_timesteps)
         self.gen_batch_size = 16
         
         self.avg_sl_time = 0.0

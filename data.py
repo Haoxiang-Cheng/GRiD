@@ -6,9 +6,6 @@ from tqdm import tqdm
 import numpy as np
 import re
 
-
-
-
 class RelationDict:
     def __init__(self, data_dir, inv=True):
         self.rel2idx, self.idx2rel = {}, {}
@@ -140,11 +137,8 @@ class Dataset:
         else:
             conf = float(supp/result.nnz) if result.nnz != 0 else 0
             cov = float(supp/len(rel_dict[rule_head]))
-            
-
             mat_head = matrix_dict[rule_head]
             rel_heads_indices = np.where(np.diff(mat_head.indptr) > 0)[0]
-            
             pca_neg = result[rel_heads_indices, :].nnz
             pca_conf = float(supp/pca_neg) if pca_neg != 0 else 0
             
