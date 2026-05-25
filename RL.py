@@ -33,7 +33,7 @@ class ReinforcementLearningTrainer:
         
         # RL exploration and update hyperparameters
         self.rl_epochs = args.rl_epochs
-        self.quality_threshold = args.quality_threshold
+        self.generated_density_threshold = args.generated_density_threshold
         self.rl_max_heads_per_iter = int(getattr(args, 'rl_max_heads_per_iter', 20))
         self.rl_max_gen_per_iter = int(getattr(args, 'rl_max_gen_per_iter', 600))
         self.rl_use_reward_baseline = bool(getattr(args, 'rl_use_reward_baseline', True))
@@ -53,7 +53,7 @@ class ReinforcementLearningTrainer:
         self.avg_rl_time = 0.0
 
     def compute_rl_reward(self, generated_metagraphs):
-        """Calculate reward for each graph based on generated metagraph list, return reward list and summary value."""
+   
         if not generated_metagraphs:
             return [], 0.0
 
@@ -70,13 +70,13 @@ class ReinforcementLearningTrainer:
         return rewards, summary
     
     def generate_and_evaluate_metagraphs(self, rel: str, num_samples: int) -> List[Dict]:
-        """Generate and evaluate metagraphs for specified relation, return high-quality metagraph list."""
+
         try:
             # 1. Generate metagraphs from Diffusion model
             initial_generated_metagraphs, initial_trajectories = self.diffusion.generate_for_relation(
                 head_rel_name=rel,
                 num_samples=num_samples, 
-                quality_threshold=0.0
+                density_threshold=self.generated_density_threshold
             )
             
             # 2. Evaluate each metagraph and filter
@@ -87,7 +87,6 @@ class ReinforcementLearningTrainer:
                 if A is None:
                     continue
 
-                # Calculate a stable hash key for caching using metagraph structure
                 try:
                     a_bytes = np.asarray(A).tobytes()
                     rel_to_idx_bytes = str(sorted(metagraph.get('rel_to_idx', {}).items())).encode('utf-8')
@@ -96,7 +95,6 @@ class ReinforcementLearningTrainer:
                 except Exception:
                     continue # Skip if cannot generate key
 
-                # If result in cache, reuse directly
                 if key in self.metagraph_eval_cache:
                     support, confidence, coverage, pca_conf = self.metagraph_eval_cache[key]
                 else:
@@ -110,9 +108,6 @@ class ReinforcementLearningTrainer:
                             self.logger.warning(f"Failed to evaluate metagraph for rel '{rel}': {e}. Skipping.")
                         continue
                 
-                # Only metagraphs with support are considered valid
-                # if support == 0:
-                #     continue
 
                 metagraph['score'] = (support, confidence, coverage, pca_conf)
                 kept_metagraphs.append(metagraph)
@@ -126,9 +121,7 @@ class ReinforcementLearningTrainer:
             return [], []
 
     def rl_fine_tuning(self, training_metagraphs: Dict[int, List[Dict]]):
-        """
-        Execute reinforcement learning fine-tuning phase.
-        """
+
         if self.logger:
             self.logger.info(f"--- Stage 2: Reinforcement Learning Fine-tuning for {self.rl_epochs} iterations ---")
         self._rl_start_index = len(self.metrics_history)
@@ -142,7 +135,6 @@ class ReinforcementLearningTrainer:
             if self.logger:
                 self.logger.info(f"RL Iteration {iteration + 1}/{self.rl_epochs}")
 
-            # 1. Select a batch of relations for exploration
             head_pool = list(getattr(self.data, 'heads', [])) or list(training_metagraphs.keys())
             sample_num = min(len(head_pool)//2+1 , self.rl_max_heads_per_iter)
             head_selected = random.sample(head_pool, min(len(head_pool), sample_num))
@@ -151,7 +143,6 @@ class ReinforcementLearningTrainer:
             batch_trajectories = []
 
             for head in tqdm(head_selected, desc=f"Iter {iteration+1}: Generating for {len(head_selected)} relations"):
-                # Generate 20 candidates per relation
                 new_mgs, new_trajs = self.generate_and_evaluate_metagraphs(rel=head, num_samples=30)
                 if new_mgs:
                     batch_generated.extend(new_mgs)
@@ -164,16 +155,13 @@ class ReinforcementLearningTrainer:
                         self.logger.info(f"Reached generation limit ({self.rl_max_gen_per_iter}), stopping for this iteration.")
                     break
             
-            # 3. Calculate rewards
             rewards, _ = self.compute_rl_reward(batch_generated)
 
-            # 4. Policy Update
             loss_val = 0.0
             if rewards:
                 loss_val = self.update_diffusion_with_reward(rewards,batch_trajectories)
             self.loss_history.append(loss_val)
 
-            # 5. Add high-quality generation results to training set
             num_added = 0
             generated_by_size = origize_by_size(batch_generated)
             for size, mgs in generated_by_size.items():
@@ -183,7 +171,6 @@ class ReinforcementLearningTrainer:
                 training_metagraphs[size].extend(high_quality_mgs)
                 num_added += len(high_quality_mgs)
 
-            # 6. Evaluate and record current performance
             current_metrics = self.evaluate_current_performance(training_metagraphs)
             self.metrics_history.append((f'RL_Iter_{iteration + 1}', current_metrics))
             if current_metrics[0] > self.best_metrics[0]:
@@ -212,29 +199,24 @@ class ReinforcementLearningTrainer:
         return training_metagraphs
 
     def update_diffusion_with_reward(self, rewards: List[float], trajectories: List[Dict[str, torch.Tensor]]) -> float:
-        """Call diffusion model's policy update method and return loss value."""
         if not rewards:
             return 0.0
 
         effective_rewards = np.array(rewards, dtype=np.float32)
         
-        # Use baseline to reduce reward variance
         if self.rl_use_reward_baseline:
             reward_mean = np.mean(effective_rewards)
             if self._reward_baseline is None:
                 self._reward_baseline = reward_mean
             advantages = effective_rewards - self._reward_baseline
-            # Update baseline
             self._reward_baseline = self.rl_baseline_ema_beta * self._reward_baseline + (1.0 - self.rl_baseline_ema_beta) * reward_mean
             effective_rewards = advantages
 
-        # Standardize advantages
         if self.rl_advantage_standardize:
             mean = np.mean(effective_rewards)
             std = np.std(effective_rewards)
             effective_rewards = (effective_rewards - mean) / (std + 1e-8)
 
-        # Clip advantages
         if self.rl_advantage_clip is not None and self.rl_advantage_clip > 0:
             clip_val = float(self.rl_advantage_clip)
             effective_rewards = np.clip(effective_rewards, -clip_val, clip_val)
@@ -253,7 +235,6 @@ class ReinforcementLearningTrainer:
             return 0.0
 
     def evaluate_current_performance(self, metagraphs):
-        """Evaluate current metagraph set with the final combined KGC scorer."""
         try:
             if self.rule_manager is None:
                 return (0, 0, 0)
@@ -273,10 +254,7 @@ class ReinforcementLearningTrainer:
             return (0, 0, 0)
     
     def generate_final_metagraphs(self, rules):
-        """
-        After training, generate final metagraph set for all relations.
-        First merge metagraphs accumulated during training, then generate new ones as needed to reach target count.
-        """
+
         if self.logger:
             self.logger.info("Starting final metagraph generation...")
 
@@ -293,7 +271,6 @@ class ReinforcementLearningTrainer:
                     self.logger.error(f"Failed to generate key for mg: {e}")
                 return None
 
-        # 1. Merge all metagraphs accumulated during training
         training_count = 0
         if self.training_metagraphs:
             for size, mgs in self.training_metagraphs.items():
@@ -310,16 +287,12 @@ class ReinforcementLearningTrainer:
         if self.logger:
             self.logger.info(f"Merged {training_count} unique metagraphs from the training process.")
 
-        # 2. Generate new metagraphs for each relation as needed
         rules_per_rel = {rel: len(bodies) for rel, bodies in rules.items()}
         total_generated = 0
         active_rules = [(rel, rule_count) for rel, rule_count in rules_per_rel.items() if rule_count > 0]
         for rel, rule_count in tqdm(active_rules, desc="Final metagraph generation"):
-            # Generate at most 20 per relation
             num_to_generate = 20
             
-            # Use generate_and_evaluate_metagraphs for generation and evaluation
-            # Increase request count appropriately to compensate for filtered ones
             new_mgs,_ = self.generate_and_evaluate_metagraphs(rel, num_samples=int(num_to_generate * 1.5))
             
             collected_count = 0
@@ -347,20 +320,18 @@ class ReinforcementLearningTrainer:
         return final_by_size
 
     def train(self, initial_metagraphs, rule_manager=None):
-        """
-        Execute two-stage training: first supervised learning, then reinforcement learning.
-        """
+
         self.logger.info("Starting two-stage training for diffusion model...")
 
         training_metagraphs = copy.deepcopy(initial_metagraphs)
         self.rule_manager = rule_manager
 
-        # Evaluate initial performance
+
         initial_metrics = self.evaluate_current_performance(training_metagraphs)
         self.metrics_history.append(('Initial', initial_metrics))
         self.best_metrics = initial_metrics
 
-        # --- Phase 1: Supervised Pretraining ---
+
         self.logger.info(f"--- Stage 1: Supervised Pre-training for {self.sup_epochs} epochs ---")
         supervise_loss = self.diffusion.supervised_training(
                     scored_metagraphs=training_metagraphs,  
@@ -368,6 +339,5 @@ class ReinforcementLearningTrainer:
                 )
         self.metrics_history.append(('Supervised', supervise_loss))
 
-        # --- Phase 2: Reinforcement Learning Fine-tuning ---
         self.training_metagraphs = self.rl_fine_tuning(training_metagraphs)
 

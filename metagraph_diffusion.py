@@ -18,11 +18,7 @@ def has_community_structure(adj: np.ndarray,
                             comp_thresh: int = 1,
                             giant_min_ratio: float = 0.6,
                             disconnected_edge_max_ratio: float = 0.25) -> bool:
-    """
-    Lightweight community structure detection based on adjacency matrix.
-    Convention: adj[i,j] >= 0 means edge exists, -1 means no edge.
-    Returns: True means has community structure, should filter; False means acceptable.
-    """
+
     try:
         A = np.asarray(adj)
         if A.ndim != 2 or A.shape[0] != A.shape[1]:
@@ -91,10 +87,6 @@ class SinusoidalTimeEmbedding(nn.Module):
         return emb
 
 class DiffusionBackbone(nn.Module):
-    """
-    Conditional diffusion backbone (Graph Transformer + discrete edge type prediction).
-    This is a pure model, no intermediate state saved.
-    """
     def __init__(self,
                  max_size: int,
                  num_head_rel: int,
@@ -124,7 +116,7 @@ class DiffusionBackbone(nn.Module):
 
         encoder_layer = nn.TransformerEncoderLayer(
             d_model=node_dim, nhead=n_heads, dim_feedforward=ff_dim,
-            dropout=dropout, activation='gelu', batch_first=True, norm_first=True
+            dropout=dropout, activation='gelu', batch_first=True
         )
         self.encoder = nn.TransformerEncoder(encoder_layer, num_layers=n_layers)
 
@@ -174,12 +166,7 @@ class DiffusionBackbone(nn.Module):
         return {"edge_logits": edge_logits, "quality_pred": quality_pred}
 
 class MetagraphDiffusion:
-    """
-    Conditional diffusion model for generating metagraphs.
-    - Supervised training: supervised_training
-    - Reinforcement learning: apply_policy_update
-    - Conditional generation: generate_for_relation
-    """
+
     def __init__(self,
                  rdict=None,
                  max_timesteps: int = 200,
@@ -292,7 +279,6 @@ class MetagraphDiffusion:
             ).to(self.device)
             self.optimizer = optim.Adam(self.model.parameters(), lr=self.lr)
 
-    # ---------------- Diffusion and RL Core ----------------
     def _q_sample_discrete(self, x0_cat: torch.Tensor, t: torch.Tensor):
         B, S, _ = x0_cat.shape
         keep_prob = self.alpha_hats[t].view(B, 1, 1)
@@ -320,7 +306,6 @@ class MetagraphDiffusion:
 
         return float(loss.detach().cpu().item())
 
-    # ---------------- Training and Generation ----------------
     def supervised_training(self, scored_metagraphs, epochs: int = 1, batch_size: int = 32):
         data_dict = self._coerce_input_format(scored_metagraphs)
         tensors = self._extract_training_tensors(data_dict)
@@ -348,20 +333,17 @@ class MetagraphDiffusion:
                 t = torch.randint(0, self.num_timesteps, (B,), device=self.device)
                 x_t_cat = self._q_sample_discrete(batch_x0_cat, t)
                 
-                # Ignore padding area (-1) during noise and loss calculation
                 x_t_cat[batch_x0_cat == -1] = 0 
                 
                 x_t_presence = (x_t_cat != 0).float().unsqueeze(1)
                 model_out = self.model(x_t_presence, t, batch_head)
                 
-                # Reconstruction Loss (Cross-Entropy)
                 ce_loss = F.cross_entropy(
                     model_out["edge_logits"].permute(0, 3, 1, 2),
                     batch_x0_cat,
                     ignore_index=-1 # Ignore padding
                 )
                 
-                # Quality Prediction Loss
                 quality_loss = F.mse_loss(model_out["quality_pred"].view(-1), batch_q)
                 
                 loss = ce_loss + self.quality_weight * quality_loss
@@ -387,7 +369,6 @@ class MetagraphDiffusion:
 
         return epoch_loss
     def _p_sample_loop(self, B: int, head_ids_tensor: torch.Tensor, ks: List[int]):
-        """The core reverse diffusion sampling loop."""
         S = self.max_size
         x_cat = torch.randint(0, self.num_edge_types, (B, S, S), device=self.device)
         
@@ -414,9 +395,8 @@ class MetagraphDiffusion:
         return x_cat, logprob_acc, entropy_acc
 
     def _package_metagraph(self, A_k: np.ndarray, head_rel_name: str) -> Optional[Dict]:
-        """Converts a sampled adjacency matrix into a metagraph dictionary."""
         k = A_k.shape[0]
-        quality_est = float((A_k >= 0).sum() / (k * k + 1e-6))
+        density_est = float((A_k >= 0).sum() / (k * k + 1e-6))
         if has_community_structure(A_k):
             return None
 
@@ -436,10 +416,10 @@ class MetagraphDiffusion:
         return {
             'type': 'generated', 'relations': relations_names, 'rel_to_idx': rel_to_idx,
             'adjacency_matrix': A_new, 'explains': head_rel_name, 'rel_head': head_rel_name,
-            'scores': {}, 'quality_est': quality_est
+            'scores': {}, 'density_est': density_est
         }
 
-    def generate_for_relation(self, head_rel_name: str, num_samples: int = 10, quality_threshold: float = 0.0) -> List[Dict[str, Any]]:
+    def generate_for_relation(self, head_rel_name: str, num_samples: int = 10, density_threshold: float = 0.0) -> List[Dict[str, Any]]:
         start_time = time.time()
         if self.model is None or head_rel_name not in self.rel2id:
             return []
@@ -462,7 +442,7 @@ class MetagraphDiffusion:
                 A_k = (x_cat[bi, :k, :k] - 1).cpu().numpy()
                 
                 mg = self._package_metagraph(A_k, head_rel_name)
-                if mg and mg['quality_est'] >= quality_threshold:
+                if mg and mg['density_est'] >= density_threshold:
                     results.append(mg)
                     trajectories.append({"logprob": logprob_acc[bi], "entropy": entropy_acc[bi]})
             remaining -= B

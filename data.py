@@ -1,16 +1,13 @@
 from utils import load_txt, parse_triple, set_configure
 from collections import defaultdict
-from itertools import chain
 import random
 from scipy.sparse import identity, csr_matrix
-from copy import deepcopy
 from tqdm import tqdm
-import torch
 import numpy as np
 import re
-import os
-import pandas as pd
-import csv, json
+
+
+
 
 class RelationDict:
     def __init__(self, data_dir, inv=True):
@@ -46,9 +43,7 @@ class Dataset:
         self.fact_rdf = random.sample(self.fact_rdf, int(len(self.fact_rdf)*sparsity))
         self.train_rdf = load_txt(data_dir+'train.txt')
         self.valid_rdf = load_txt(data_dir+'valid.txt')
-        # if inv:
-        #     self.train_rdf = self.train_rdf+[[k,'inv_'+j,i] for i,j,k in self.train_rdf]
-        #     self.valid_rdf = self.valid_rdf+[[k,'inv_'+j,i] for i,j,k in self.valid_rdf]
+
         self.test_rdf = load_txt(data_dir+'test.txt')
         # Create Auxiliary
         self.graph_r2hrt = defaultdict(list)
@@ -59,7 +54,7 @@ class Dataset:
             self.graph_r2hrt[r].append((h, r, t))
             self.graph_h2rt[h].append((r, t))
             self.graph_r2ht[r].append([self.ent2idx[h],self.ent2idx[t]])
-        # self.heads=[r for r in self.rdict.rel2idx if "inv_" not in r and len(r)>3]
+
         self.heads=sorted([r for r in self.rdict.rel2idx if "inv_" not in r], key=lambda x:len(self.graph_r2hrt[x]), reverse=True)
         self.logger.info(f'Sizes: {[":".join([r, str(len(self.graph_r2hrt[r]))]) for r in self.heads]}')
 
@@ -76,7 +71,7 @@ class Dataset:
                 rt_list = self.graph_h2rt[cur_t] if cur_t in self.graph_h2rt else []
                 # Step once for all out-going edges if possible
                 if len(cur_path.split(self.sep)) < 2*max_len and len(rt_list) > 0 and cur_t not in expended_node:
-                    # rt_list = random.sample(rt_list, 3) if len(rt_list) >= 3 else rt_list
+
                     for r_, t_ in rt_list:
                         # if r_ != anchor_r and t_!=anchor_t:
                         stack.append((f'{cur_path}{self.sep}{r_}{self.sep}{t_}', t_)); attempt+=1
@@ -98,20 +93,17 @@ class Dataset:
             for rel_seq, paths in path_dict_tmp.items():
                 if len(rel_seq)==1 and rel_seq[0] == r: continue
                 paths_ = paths
-                # paths_ = random.sample(paths, 2) if len(paths) > 2 and len(rel_seq)>3 else paths
                 path_dict[rel_seq].extend(paths_)
 
         return path_dict, samples
 
     def cal_score(self, rule_head, rule_body):
-        # Lazy initialization of matrix cache
         if not hasattr(self, 'matrix_cache'):
             self.matrix_cache = {}
 
         rel_dict = self.graph_r2ht
         matrix_dict = {}
         
-        # Identify all unique relations needed
         needed_rels = set(rule_body)
         needed_rels.add(rule_head)
         
@@ -133,7 +125,6 @@ class Dataset:
                 self.matrix_cache[rel] = mat
                 matrix_dict[rel] = mat
 
-        # Matrix multiplication chain
         if len(rule_body) == 0:
              result = identity(self.N, format='csr', dtype=np.float32)
         else:
@@ -141,7 +132,6 @@ class Dataset:
              for rel in rule_body[1:]:
                  result = result.dot(matrix_dict[rel])
         
-        # Calculate Support
         result1 = result.multiply(matrix_dict[rule_head])
         supp = result1.nnz
         
@@ -151,10 +141,8 @@ class Dataset:
             conf = float(supp/result.nnz) if result.nnz != 0 else 0
             cov = float(supp/len(rel_dict[rule_head]))
             
-            # PCA Confidence
-            # Get heads of the rule_head relation efficiently from CSR structure
+
             mat_head = matrix_dict[rule_head]
-            # Rows with non-zero entries are the heads
             rel_heads_indices = np.where(np.diff(mat_head.indptr) > 0)[0]
             
             pca_neg = result[rel_heads_indices, :].nnz

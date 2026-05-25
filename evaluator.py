@@ -6,20 +6,6 @@ from collections import defaultdict
 from functools import lru_cache
 
 class MetaGraphEvaluator:
-    """
-    Meta-graph evaluator based on adjacency matrix (fixed-point iteration method).
-    Calculation rules:
-      1) Build a sparse boolean adjacency matrix M_r for each relation r in KG.
-      2) Determine start and end points based on input metagraph A_rel (k x k adjacency matrix).
-      3) Initialize a state dictionary 'node_states', where 'node_states[start]' is N x N identity matrix I.
-      4) Perform k rounds of iterative propagation:
-            - In each round, for each node u in the graph, based on the current state of all predecessor nodes p
-                and the relation matrix M_r of edge (p, r, u), compute path matrix to u: path(p->u) = node_states[p] @ M_r.
-            - Aggregate all path(p->u) matrices reaching u with element-wise AND.
-            - OR operation between the update and old value of node_states[u] to accumulate all possible paths.
-      5) After iteration, node_states[end] is the final rule body matrix M_b.
-      6) Calculate metrics (support, confidence, etc.) based on M_b and head relation matrix M_h.
-    """
 
     def __init__(self, dataset):
         self.data = dataset
@@ -27,29 +13,21 @@ class MetaGraphEvaluator:
         
         self.rel2idx: Dict[str, int] = dict(getattr(dataset.rdict, 'rel2idx', {}))
         
-        # Optimization: Do NOT pre-build all relation matrices to save memory.
-        # self._build_kg_mats_by_id() 
-        
         self.last_body_matrix: Optional[csr_matrix] = None
         self.last_score_matrix: Optional[csr_matrix] = None
         
         self.last_anchor: Optional[Tuple[int, int]] = None
 
-    # ------------------------ KG Matrix Retrieval (Optimized) ------------------------
+    # ------------------------ KG Matrix Retrieval ------------------------
     def _get_rel_matrix(self, rel_id: int) -> csr_matrix:
-        """
-        Get relation matrix on demand. Prefer using global cache in Dataset,
-        if cache miss, build temporarily but don't write to global cache (prevent OOM).
-        """
+
         rel_name = self.data.rdict.idx2rel.get(rel_id)
         if rel_name is None:
             return csr_matrix((self.N, self.N), dtype=np.float32)
         
-        # 1. Try to read global cache (Read-Only)
         if hasattr(self.data, 'matrix_cache') and rel_name in self.data.matrix_cache:
             return self.data.matrix_cache[rel_name]
             
-        # 2. Cache miss, build temporarily (don't write to global cache)
         pairs = self.data.graph_r2ht.get(rel_name, [])
         if not pairs:
             return csr_matrix((self.N, self.N), dtype=np.float32)
@@ -62,7 +40,7 @@ class MetaGraphEvaluator:
         
         return mat
 
-    # ------------------------ Metrics Utilities (no modification) ------------------------
+    # ------------------------ Metrics Utilities------------------------
     @staticmethod
     def _metrics_from_body_and_head(M_b: csr_matrix, M_h: csr_matrix) -> Tuple[int, float, float, float]:
         if M_b is None or M_h is None or M_b.nnz == 0 or M_h.nnz == 0:
@@ -84,7 +62,7 @@ class MetaGraphEvaluator:
 
         return support, confidence, head_coverage, pca_conf
 
-    # ------------------------ Helper: Graph Structure Parsing and Anchor Inference (no modification) ------------------------
+    # ------------------------Graph Structure Parsing and Anchor Inference ------------------------
     def _build_edges_from_A(self, A_rel: np.ndarray) -> Tuple[List[List[Tuple[int, int]]], np.ndarray, np.ndarray, List[List[Tuple[int, int]]]]:
         if not isinstance(A_rel, np.ndarray):
             A_rel = np.asarray(A_rel)
@@ -164,18 +142,15 @@ class MetaGraphEvaluator:
         except Exception:
             return None
 
-    # ------------------------ Core: General Metagraph Evaluation (Fixed-Point Iteration) ------------------------
+    # ------------------------ General Metagraph Evaluation ------------------------
     def evaluate_metagraph(self,
                            A_rel: np.ndarray,
                            target_rel: str,
                            rel_value_map: dict = None, 
                            edge_value_map: dict = None, 
                            anchor: Optional[Tuple[int, int]] = None) -> Tuple[int, float, float, float]:
-        """
-        Evaluate metagraph using 'fixed-point iteration' semantics, precisely handling cycles and branches.
-        Optimized: reduce matrix copies, use float32, load matrices on demand.
-        """
-        # 0. Preprocessing and validity check
+
+
         if not isinstance(A_rel, np.ndarray):
             A_rel = np.asarray(A_rel)
         if A_rel.shape[0] == 0:
@@ -184,13 +159,13 @@ class MetaGraphEvaluator:
         k = A_rel.shape[0]
         N = self.N
         
-        # Get head relation matrix (using optimized retrieval method)
+
         head_id = self.rel2idx.get(target_rel) if isinstance(target_rel, str) else int(target_rel)
         if head_id is None:
             return 0, 0.0, 0.0, 0.0
         M_h = self._get_rel_matrix(head_id)
 
-        # Determine anchor points (start and end)
+
         if anchor is None:
             anchor = self.anchor_nodes_from_adj(A_rel)
         if anchor is None:
@@ -198,37 +173,30 @@ class MetaGraphEvaluator:
         start_node, end_node = anchor
         self.last_anchor = anchor
 
-        # Parse graph structure, get incoming edges for each node
         _, _, _, in_edges_by_v = self._build_edges_from_A(A_rel)
 
-        # 1. Initialize state
-        # node_states[u] stores path matrix from start_node to u
-        # Use float32 to be consistent with data.py and avoid some bool type limitations
+
         node_states: Dict[int, csr_matrix] = {}
         node_states[start_node] = identity(N, dtype=np.float32, format='csr')
 
         # 2. Iterative propagation
-        # Iterate k times (maximum path length)
         for _ in range(k):
-            updates = {} # Store nodes and their new matrices to be updated this round
-            
-            # Traverse all nodes in the graph
+            updates = {} 
+
             for v_idx in range(k):
                 if v_idx == start_node: continue
                 
                 in_edges = in_edges_by_v[v_idx]
                 if not in_edges: continue
 
-                # Calculate path matrices from all predecessor nodes
+
                 incoming_path_mats: List[csr_matrix] = []
                 for u_idx, rel_id in in_edges:
                     if u_idx not in node_states: continue
                     
                     pred_mat = node_states[u_idx]
-                    # FIX: Use _get_rel_matrix to get matrix (no cache or lightweight cache)
                     rel_mat = self._get_rel_matrix(rel_id)
                     
-                    # Matrix multiplication: R(start, u) @ M(u, v)
                     path_mat = pred_mat.dot(rel_mat)
                     if path_mat.nnz > 0:
                         incoming_path_mats.append(path_mat)
@@ -239,37 +207,24 @@ class MetaGraphEvaluator:
                 for mat in incoming_path_mats[1:]:
                     aggregated_mat = aggregated_mat.multiply(mat)
                 
-                # Check if update is needed
                 old_mat = node_states.get(v_idx)
                 
                 if old_mat is None:
                     updates[v_idx] = aggregated_mat
                 else:
-                    # Accumulate paths: new = old + aggregated
-                    # As long as new non-zero elements appear, consider it as an update
-                    # Optimization: check nnz first, if nnz increases, definitely updated
-                    # If nnz unchanged, for float32 addition, values change but structure doesn't
-                    # For KGC task, we mainly care about 'reachability' (support), i.e., non-zero structure.
-                    # For rigor, we perform addition and check structural changes
-                    
                     new_mat = old_mat + aggregated_mat
                     
-                    # Strict check: if new matrix has more non-zero elements, new paths discovered
                     if new_mat.nnz > old_mat.nnz:
                         updates[v_idx] = new_mat
-                    # Note: if only weights increase (same path found multiple times), not 'new state' in boolean semantics
-                    # This helps fast convergence
             
             if not updates:
                 break
                 
-            # Batch update states, avoid modifying during iteration
             node_states.update(updates)
         
         # 3. Get final rule body matrix
         M_b = node_states.get(end_node, csr_matrix((N, N), dtype=np.float32))
         
-        # Ensure M_b is binary (for support calculation, we only care about reachability)
         if M_b.nnz > 0:
             M_b.data[:] = 1.0 
         

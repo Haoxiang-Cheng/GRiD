@@ -12,16 +12,18 @@ rule_learning:
   max_len: 3
   anchor_num: 500
   graph_num: 50
-  quality_threshold: 2
+  rule_min_support: 2
 
 diffusion:
   time_steps: 500
   hidden_dim: 128
   batch_size: 16
+  generated_density_threshold: 0.0
   epochs: 20
 
 prediction:
   pred_num: 5000
+  rule_prediction_percentage: 1.0
 
 evaluation:
   alpha: 0.1

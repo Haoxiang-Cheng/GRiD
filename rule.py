@@ -2,7 +2,7 @@ from tqdm import tqdm
 import numpy as np
 import random
 from collections import defaultdict
-from evaluator_new import MetaGraphEvaluator
+from evaluator import MetaGraphEvaluator
 
 class RuleManager:
     def __init__(self, args, data):
@@ -24,14 +24,12 @@ class RuleManager:
     def _passes_quality(self, support, confidence, coverage, pca_confidence):
         if support <= 0 or confidence <= 0 or coverage <= 0 or pca_confidence <= 0:
             return False
-        threshold = float(self.quality_threshold)        
-        return support >= threshold
+        min_support = float(self.rule_min_support)
+        return support >= min_support
 
 
     def load_examples(self, rel, path_dict, show_progress=False):
-        """
-        Load sampled rules into self.rules
-        """
+
         num_fliter = 0 ; num_total = 0
         rel_paths = tqdm(path_dict, desc=f"Calculate scores and loading rules for {rel}") if show_progress else path_dict
         for rel_path in rel_paths:
@@ -62,7 +60,6 @@ class RuleManager:
         total_steps = len(active_heads) * graph_num
         progress = tqdm(total=total_steps, desc="Generating metagraphs")
         for head in active_heads:
-            # rule_num = len(self.rules[head])
             for _ in range(graph_num):
                 graph_type = random.choice(['linear', 'branch', 'edge_cycle', 'node_cycle'])
                 candidate_rules = random.choices(list(self.rules[head].items()), 
@@ -127,9 +124,7 @@ class RuleManager:
         return relations, rel_to_idx
         
     def _create_linear_metagraph(self, relations_seq):
-        """
-        Linear graph: input relation sequence, output metagraph list
-        """
+
         mg = []
         rel_names = [item[0] for item in relations_seq]
         for rel_seq in rel_names:
@@ -139,9 +134,7 @@ class RuleManager:
             mg.append({'type': 'linear', 'relations': rel_seq, 'anchors': anchors, 'rel_to_idx': rel_to_idx, 'adjacency_matrix': A})       
         return mg
     def _create_branch_metagraph(self, relations_seq):
-        """
-        Branch graph: add a branch node on the main chain, randomly select a position to add a relation
-        """
+
         mg = []
         rel_names = [item[0] for item in relations_seq]
         add_seq = list(set(rel_names[0]+ rel_names[1]))
@@ -149,13 +142,11 @@ class RuleManager:
             rel_seq = list(rel_seq)
             A, rel_to_idx = self._padding_chain(rel_seq)
             anchors = (0, len(rel_seq))  
-            
-            # Add node
+        
             A_1 = np.full((len(A)+ 1, len(A)+ 1), fill_value=-1, dtype=np.int32)
             A_1[:A.shape[0], :A.shape[1]] = A
             A = A_1
 
-            # Select a point to add
             add_relation =  random.choices(add_seq)[0]
             i  = random.choice(range(len(rel_seq)+1))
             A[i, -1] = self.rel2id_map[add_relation]
@@ -167,9 +158,7 @@ class RuleManager:
         
 
     def _create_edge_cycle_metagraph(self, relations_seq):
-        """
-        Edge cycle graph: add a second edge between two nodes to form a cycle
-        """
+
         mg = []
         rel_names = [item[0] for item in relations_seq]
         add_seq = list(set(rel_names[0]+ rel_names[1]))
@@ -178,7 +167,6 @@ class RuleManager:
             A, rel_to_idx = self._padding_chain(rel_seq)
             anchors = (0, len(rel_seq))
             add_relation =  random.choice(add_seq)
-            # Select a point to add
             empty_pos = [(i, j) for i in range(A.shape[0]) for j in range(A.shape[1]) if i != j and A[i, j] == -1]
             (i, j) = random.choice(empty_pos)
             A[i, j] = self.rel2id_map[add_relation]
@@ -189,9 +177,7 @@ class RuleManager:
         return mg
     
     def _create_node_cycle_metagraph(self, relations_seq):
-        """
-        Node cycle graph: add a new node and two edges between two nodes to form a cycle
-        """
+  
         mg = []
         rel_names = [item[0] for item in relations_seq]
         add_seq = list(set(rel_names[0]+ rel_names[1]))
@@ -199,13 +185,11 @@ class RuleManager:
             rel_seq = list(rel_seq)
             A, rel_to_idx = self._padding_chain(rel_seq)
             anchors = (0, len(rel_seq))  
-            
-            # Add node
+        
             A_1 = np.full((len(A)+ 1, len(A)+ 1), fill_value=-1, dtype=np.int32)
             A_1[:A.shape[0], :A.shape[1]] = A
             A = A_1
 
-            # Select a point to add
             empty_pos = [(i, j) for i in range(A.shape[0]) for j in range(A.shape[1]) if i != j and A[i, j] == -1]
             add_relations =  random.choices(add_seq, k=2)
             (i, j) = random.choice(empty_pos)
@@ -213,6 +197,6 @@ class RuleManager:
             A[-1, j] = self.rel2id_map[add_relations[1]]
 
             relations, rel_to_idx = self._update_index(rel_to_idx, rel_seq, add_relations)
-            mg.append({'type': 'edge_cycle', "anchors": anchors ,'relations': relations, 'rel_to_idx': rel_to_idx, 'adjacency_matrix': A})
+            mg.append({'type': 'node_cycle', "anchors": anchors ,'relations': relations, 'rel_to_idx': rel_to_idx, 'adjacency_matrix': A})
 
         return mg

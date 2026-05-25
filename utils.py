@@ -41,6 +41,18 @@ def _load_yaml_config(path: str) -> Dict:
         return _flatten_config(yaml.safe_load(f) or {})
 
 
+def _resolve_config_path(path: str) -> str:
+    if not path:
+        return None
+    if os.path.exists(path):
+        return path
+    if not os.path.isabs(path):
+        repo_relative_path = os.path.join(os.path.dirname(__file__), path)
+        if os.path.exists(repo_relative_path):
+            return repo_relative_path
+    raise FileNotFoundError(f"Config file not found: {path}")
+
+
 def _cli_has_option(option: str) -> bool:
     return any(arg == option or arg.startswith(f"{option}=") for arg in sys.argv[1:])
 
@@ -105,8 +117,8 @@ def set_configure():
     pre_parser.add_argument("--dataset", type=str, default="wn-18rr")
     pre_args, _ = pre_parser.parse_known_args()
 
-    config_path = pre_args.config or os.path.join("yamls", f"{pre_args.dataset}.yaml")
-    yaml_config = _load_yaml_config(config_path)
+    config_path = _resolve_config_path(pre_args.config)
+    yaml_config = _load_yaml_config(config_path) if config_path else {}
 
     def cfg(key, default):
         return yaml_config.get(key, default)
@@ -132,7 +144,11 @@ def set_configure():
     parser.add_argument("--time_steps", type=int, default=cfg("time_steps", 500))
     parser.add_argument("--batch_size", type=int, default=cfg("batch_size", 16))
     parser.add_argument("--epochs", type=int, default=cfg("epochs", 20))
-    parser.add_argument("--threshold", type=float, default=cfg("threshold", 0.3))
+    parser.add_argument(
+        "--generated_density_threshold",
+        type=float,
+        default=cfg("generated_density_threshold", 0.0),
+    )
 
     parser.add_argument("--sup_epochs", type=int, default=cfg("sup_epochs", 2))
     parser.add_argument("--lr", type=float, default=cfg("lr", 1e-3))
@@ -140,14 +156,15 @@ def set_configure():
     parser.add_argument("--rl_epochs", type=int, default=cfg("rl_epochs", 5))
     parser.add_argument("--rl_iterations", type=int, default=cfg("rl_iterations", 200))
     parser.add_argument("--patience", type=int, default=cfg("patience", 10))
-    parser.add_argument(
-        "--quality_threshold",
-        type=float,
-        default=cfg("quality_threshold", 0.05),
-    )
+    parser.add_argument("--rule_min_support", type=float, default=cfg("rule_min_support", 2.0))
     parser.add_argument("--target_ratio", type=float, default=cfg("target_ratio", 1.0))
 
     parser.add_argument("--pred_num", type=int, default=cfg("pred_num", 100))
+    parser.add_argument(
+        "--rule_prediction_percentage",
+        type=float,
+        default=cfg("rule_prediction_percentage", 1.0),
+    )
     parser.add_argument("--alpha", type=float, default=cfg("alpha", 0.1))
 
     parser.add_argument("-d", "--device", type=str, default=cfg("device", "0"))
@@ -169,6 +186,8 @@ def set_configure():
         raise ValueError("alpha must be between 0 and 1 for combined prediction")
     if int(args.pred_num) < 0:
         raise ValueError("pred_num must be non-negative; use 0 for full evaluation")
+    if not 0.0 < float(args.rule_prediction_percentage) <= 1.0:
+        raise ValueError("rule_prediction_percentage must be in (0, 1]")
     if int(args.num_runs) < 1:
         raise ValueError("num_runs must be at least 1")
 
@@ -185,7 +204,7 @@ def set_configure():
         ]
         args.run_seeds = default_run_seeds + extra_seeds
 
-    args.config = config_path if os.path.exists(config_path) else None
+    args.config = config_path
     device = str(args.device)
     args.device = device if device.startswith("cuda:") else f"cuda:{device}"
     args.path = os.path.join(args.path, datetime.now().strftime("%Y-%m-%d %H-%M-%S.%f"))

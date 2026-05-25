@@ -1,5 +1,6 @@
 import gc
 import hashlib
+import math
 import random
 from collections import defaultdict
 from functools import lru_cache
@@ -305,22 +306,50 @@ class Prediction:
             return grouped
         return defaultdict(list, metagraphs or {})
 
-    def _build_chain_scores(self, rules, rel=None, eval=False, show_progress=True):
+    @staticmethod
+    def _select_top_percentage(items, percentage, score_fn):
+        if percentage >= 1.0 or len(items) <= 1:
+            return list(items)
+        keep_num = max(1, int(math.ceil(len(items) * float(percentage))))
+        return sorted(items, key=score_fn, reverse=True)[:keep_num]
+
+    def _select_chain_rules(self, rules, percentage):
+        if percentage >= 1.0:
+            return rules
+        selected = {}
+        for rel_name, rel_rules in (rules or {}).items():
+            top_items = self._select_top_percentage(
+                list(rel_rules.items()),
+                percentage,
+                lambda item: float(item[1][1]) + float(item[1][2]),
+            )
+            selected[rel_name] = dict(top_items)
+        return selected
+
+    def _build_chain_scores(self, rules, rel=None, eval=False, show_progress=True, rule_prediction_percentage=1.0):
         adj_dataset = self.adj_dataset if not eval else self.adj_dataset_eval
-        adj_dataset.update_rule(rules)
-        rel_list = list(rules.keys()) if rel is None else [rel.replace("inv_", "")]
+        selected_rules = self._select_chain_rules(rules, rule_prediction_percentage)
+        adj_dataset.update_rule(selected_rules)
+        rel_list = list(selected_rules.keys()) if rel is None else [rel.replace("inv_", "")]
         scores = {}
 
         rel_iter = tqdm(rel_list, desc="Building chain-rule scores") if show_progress else rel_list
         for rel_name in rel_iter:
-            if rel_name not in rules:
+            if rel_name not in selected_rules:
                 continue
             rel_out, mat = adj_dataset.rel2adj(rel_name)
             if mat.nnz > 0:
                 scores[rel_out] = mat
         return scores
 
-    def _build_graph_scores(self, metagraphs, rel=None, eval=False, show_progress=True):
+    @staticmethod
+    def _graph_quality_score(mg):
+        score = mg.get("score", (0, 0.0, 0.0))
+        if not isinstance(score, (list, tuple)) or len(score) < 3:
+            return 0.0
+        return float(score[1]) + float(score[2])
+
+    def _build_graph_scores(self, metagraphs, rel=None, eval=False, show_progress=True, rule_prediction_percentage=1.0):
         adj_dataset = self.adj_dataset if not eval else self.adj_dataset_eval
         csr_mats_by_name = {r: M.tocsr() for r, M in adj_dataset.matrices.items()}
         idx2rel = self.rdict.idx2rel
@@ -331,7 +360,12 @@ class Prediction:
         rel_iter = tqdm(rel_list, desc="Building graph-rule scores") if show_progress else rel_list
         for rel_name in rel_iter:
             mats, weights = [], []
-            for mg in mg_by_rel.get(rel_name, []):
+            rel_mgs = self._select_top_percentage(
+                mg_by_rel.get(rel_name, []),
+                rule_prediction_percentage,
+                self._graph_quality_score,
+            )
+            for mg in rel_mgs:
                 key = self._mg_cache_key(mg)
                 pred_matrix = self._mg_pred_cache.get(key)
                 if pred_matrix is None:
@@ -394,15 +428,26 @@ class Prediction:
         eval=False,
         show_progress=True,
         log_results=True,
+        rule_prediction_percentage=1.0,
     ):
         if not 0.0 < float(alpha) < 1.0:
             raise ValueError("alpha must be between 0 and 1 for combined prediction")
+        if not 0.0 < float(rule_prediction_percentage) <= 1.0:
+            raise ValueError("rule_prediction_percentage must be in (0, 1]")
 
         chain_scores = self._build_chain_scores(
-            rules, rel=rel, eval=eval, show_progress=show_progress
+            rules,
+            rel=rel,
+            eval=eval,
+            show_progress=show_progress,
+            rule_prediction_percentage=rule_prediction_percentage,
         )
         graph_scores = self._build_graph_scores(
-            metagraphs, rel=rel, eval=eval, show_progress=show_progress
+            metagraphs,
+            rel=rel,
+            eval=eval,
+            show_progress=show_progress,
+            rule_prediction_percentage=rule_prediction_percentage,
         )
         all_rels = set(chain_scores) | set(graph_scores)
         combined_scores = {}

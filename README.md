@@ -27,7 +27,7 @@ pip install -r requirements.txt
 
 ## Usage
 
-Run with the dataset-specific YAML config:
+Run with built-in defaults for a dataset:
 
 ```bash
 python main.py --dataset family
@@ -42,13 +42,13 @@ python main.py --config yamls/wn-18rr.yaml
 Override config values from the command line:
 
 ```bash
-python main.py --dataset kinship --anchor_num 500 --graph_num 50 --alpha 0.1 --pred_num 5000
+python main.py --config yamls/kinship.yaml --anchor_num 500 --graph_num 50 --alpha 0.1 --pred_num 5000
 ```
 
 Configuration priority is:
 
 1. Command-line arguments
-2. `--config` file, or `yamls/{dataset}.yaml`
+2. Explicit `--config` YAML file
 3. Built-in defaults
 
 Set `--pred_num 0` to evaluate the full test set. `--alpha` must be between `0` and `1`, because the release path only keeps the combined score:
@@ -57,7 +57,12 @@ Set `--pred_num 0` to evaluate the full test set. `--alpha` must be between `0` 
 S = (1 - alpha) * S_chain + alpha * S_graph
 ```
 
-`quality_threshold` supports two practical forms: values below `1` are treated as a confidence threshold, while values greater than or equal to `1` are treated as a minimum support threshold.
+`rule_prediction_percentage` controls only final prediction. It keeps the top fraction of chain rules and graph metagraphs per relation, ranked by `confidence + coverage`; `1.0` uses all rules, while `0.2` uses the top 20%.
+
+Two thresholds are intentionally named by what they control:
+
+- `rule_min_support` filters sampled rules and initial metagraphs by minimum support after metric evaluation.
+- `generated_density_threshold` filters diffusion-generated metagraphs by edge density before metric evaluation.
 
 ## Datasets
 

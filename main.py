@@ -8,7 +8,7 @@ import torch
 from tqdm import tqdm
 
 from data import Dataset
-from evaluator_new import MetaGraphEvaluator
+from evaluator import MetaGraphEvaluator
 from metagraph_diffusion import MetagraphDiffusion
 from prediction import Prediction
 from RL import ReinforcementLearningTrainer
@@ -33,6 +33,7 @@ def evaluate_final(rule_manager, predictor, metagraphs_by_rel, logger, args):
         metagraphs_by_rel,
         alpha=args.alpha,
         pred_num=args.pred_num,
+        rule_prediction_percentage=args.rule_prediction_percentage,
         eval=False,
         log_results=False,
     )
