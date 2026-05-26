@@ -187,7 +187,6 @@ class ReinforcementLearningTrainer:
             if self.logger:
                 self.logger.info(
                     f"Epoch {epoch+1}: Added {num_added} MG | "
-                    f"Avg Reward {avg_reward:.4f} | Policy Loss {loss_val:.4f} | "
                     f"Time {iter_duration:.4f}s"
                 )
 

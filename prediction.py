@@ -34,22 +34,39 @@ class ADJDataset:
         self.rule_inv = rule_inv
         self.test_ents = {i[0] for i in test_rdf}
 
-        tmp_matrices = {
-            r: sparse.dok_matrix((self.e_num, self.e_num), dtype=bool)
-            for r in self.idx2rel.values()
-        }
+        rel_names = tuple(self.idx2rel.values())
+        rel_rows = {r: [] for r in rel_names}
+        rel_cols = {r: [] for r in rel_names}
         print("Init Adjacency Matrix For Prediction...")
         for rdf in fact_rdf:
             h, r, t = parse_triple(rdf)
-            tmp_matrices[r][self.ent2idx[h], self.ent2idx[t]] = 1
-            if "inv_" not in r:
-                tmp_matrices["inv_" + r][self.ent2idx[t], self.ent2idx[h]] = 1
-        self.matrices = {r: tmp_matrices[r].tocsr() for r in tmp_matrices}
+            h_idx, t_idx = self.ent2idx[h], self.ent2idx[t]
+            rel_rows[r].append(h_idx)
+            rel_cols[r].append(t_idx)
+            inv_r = "inv_" + r
+            if "inv_" not in r and inv_r in rel_rows:
+                rel_rows[inv_r].append(t_idx)
+                rel_cols[inv_r].append(h_idx)
 
-        del tmp_matrices
+        self.matrices = {}
+        for r in rel_names:
+            rows = rel_rows[r]
+            if rows:
+                data = np.ones(len(rows), dtype=bool)
+                mat = csr_matrix(
+                    (data, (rows, rel_cols[r])),
+                    shape=(self.e_num, self.e_num),
+                    dtype=bool,
+                )
+            else:
+                mat = csr_matrix((self.e_num, self.e_num), dtype=bool)
+            self.matrices[r] = mat
+
+        del rel_rows, rel_cols
         gc.collect()
 
-        self.buffer = defaultdict(dict)
+        self.identity = identity(self.e_num, format="csr", dtype=bool)
+        self.buffer = {}
         self.rules = {}
         self._rels_with_rules = []
 
@@ -74,14 +91,14 @@ class ADJDataset:
             return rel, path_count.tocsr()
 
         for body, conf in self.rules[rel].items():
-            if body in self.buffer[rel] and self.use_buffer:
-                body_adj = self.buffer[rel][body]
+            if body in self.buffer and self.use_buffer:
+                body_adj = self.buffer[body]
             else:
-                body_adj = identity(self.e_num, format="csr", dtype=bool)
+                body_adj = self.identity
                 for relation in body:
                     body_adj = body_adj.dot(self.matrices[relation])
                 if self.use_buffer:
-                    self.buffer[rel][body] = body_adj
+                    self.buffer[body] = body_adj
             path_count += body_adj.astype(np.float32) * conf[self.score_id]
 
         return rel, path_count.tocsr()
@@ -120,7 +137,16 @@ class Prediction:
                 self.truth[(t, "inv_" + r)].append(dataset.ent2idx[h])
 
         self._mg_pred_cache = {}
+        self._mg_adj_cache = {}
+        self._mg_anchor_cache = {}
+        self._truth_filter_cache = {}
         self._hashlib = hashlib
+
+    @staticmethod
+    def _adj_cache_key(A):
+        if not isinstance(A, np.ndarray):
+            A = np.asarray(A)
+        return A.shape, A.dtype.str, A.tobytes()
 
     def _mg_cache_key(self, mg):
         A = mg.get("adjacency_matrix")
@@ -165,6 +191,11 @@ class Prediction:
     def _mg_parse_adj(
         self, A: np.ndarray
     ) -> Tuple[List[List[Tuple[int, int]]], np.ndarray, List[List[Tuple[int, int]]]]:
+        key = self._adj_cache_key(A)
+        cached = self._mg_adj_cache.get(key)
+        if cached is not None:
+            return cached
+
         k = A.shape[0]
         A_bin = A != -1
         indeg = A_bin.sum(axis=0).astype(int).ravel()
@@ -181,10 +212,16 @@ class Prediction:
                     continue
                 edges_by_u[u].append((rel_id, v))
                 in_edges_by_v[v].append((u, rel_id))
-        return edges_by_u, indeg, in_edges_by_v
+        parsed = (edges_by_u, indeg, in_edges_by_v)
+        self._mg_adj_cache[key] = parsed
+        return parsed
 
     def _mg_find_anchors(self, A: np.ndarray) -> Optional[Tuple[int, int]]:
         try:
+            key = self._adj_cache_key(A)
+            if key in self._mg_anchor_cache:
+                return self._mg_anchor_cache[key]
+
             k = A.shape[0]
             if k == 0:
                 return None
@@ -228,8 +265,11 @@ class Prediction:
                 end_node = current
 
             if start_node == end_node and k > 1:
-                return None
-            return start_node, end_node
+                anchor = None
+            else:
+                anchor = (start_node, end_node)
+            self._mg_anchor_cache[key] = anchor
+            return anchor
         except Exception:
             return None
 
@@ -252,18 +292,19 @@ class Prediction:
 
         start_node, end_node = anchors
         _, _, in_edges_by_v = self._mg_parse_adj(A)
+        candidate_nodes = tuple(
+            v_idx for v_idx, in_edges in enumerate(in_edges_by_v)
+            if v_idx != start_node and in_edges
+        )
         node_states: Dict[int, csr_matrix] = {
-            start_node: identity(self.e_num, dtype=bool, format="csr")
+            start_node: self.adj_dataset.identity
         }
 
         for _ in range(k):
-            next_node_states = {u: mat.copy() for u, mat in node_states.items()}
+            next_node_states = dict(node_states)
             updated_in_round = False
 
-            for v_idx in range(k):
-                if v_idx == start_node:
-                    continue
-
+            for v_idx in candidate_nodes:
                 incoming_mats = []
                 for u_idx, rel_id in in_edges_by_v[v_idx]:
                     if u_idx not in node_states:
@@ -351,7 +392,7 @@ class Prediction:
 
     def _build_graph_scores(self, metagraphs, rel=None, eval=False, show_progress=True, rule_prediction_percentage=1.0):
         adj_dataset = self.adj_dataset if not eval else self.adj_dataset_eval
-        csr_mats_by_name = {r: M.tocsr() for r, M in adj_dataset.matrices.items()}
+        csr_mats_by_name = adj_dataset.matrices
         idx2rel = self.rdict.idx2rel
         mg_by_rel = self._metagraphs_by_relation(metagraphs)
         rel_list = list(mg_by_rel.keys()) if rel is None else [rel.replace("inv_", "")]
@@ -403,6 +444,14 @@ class Prediction:
             triples = [[t, "inv_" + r, h] for h, r, t in triples]
         return triples
 
+    def _filter_ents(self, head, relation, t_idx):
+        key = (head, relation, t_idx)
+        cached = self._truth_filter_cache.get(key)
+        if cached is None:
+            cached = tuple(set(self.truth[(head, relation)]) - {t_idx})
+            self._truth_filter_cache[key] = cached
+        return cached
+
     def _rank_target(self, score_matrix, h_idx, t_idx, filter_ents):
         if score_matrix is None:
             return None
@@ -410,8 +459,9 @@ class Prediction:
         if row.nnz == 0:
             return None
 
-        scores = np.array(row.todense()).squeeze()
-        scores[filter_ents] = -np.inf
+        scores = row.toarray().ravel()
+        if filter_ents:
+            scores[np.fromiter(filter_ents, dtype=np.intp)] = -np.inf
         pred_ranks = np.argsort(scores)[::-1]
         rank_indices = (pred_ranks == t_idx).nonzero()[0]
         if rank_indices.size == 0:
@@ -475,7 +525,7 @@ class Prediction:
                 continue
 
             h_idx, t_idx = self.ent2idx[head], self.ent2idx[tail]
-            filter_ents = list(set(self.truth[(head, relation)]) - {t_idx})
+            filter_ents = self._filter_ents(head, relation, t_idx)
             rank = self._rank_target(combined_scores[relation], h_idx, t_idx, filter_ents)
             if rank is None:
                 continue

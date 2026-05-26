@@ -20,6 +20,8 @@ class RuleManager:
 
         self.rules = defaultdict(dict) # rules by head {head:{body:score,body:score}} 
         self.rel2id_map = self.data.rdict.rel2idx
+        self._edge_cycle_empty_pos_cache = {}
+        self._node_cycle_empty_pos_cache = {}
 
     def _passes_quality(self, support, confidence, coverage, pca_confidence):
         if support <= 0 or confidence <= 0 or coverage <= 0 or pca_confidence <= 0:
@@ -60,10 +62,11 @@ class RuleManager:
         total_steps = len(active_heads) * graph_num
         progress = tqdm(total=total_steps, desc="Generating metagraphs")
         for head in active_heads:
+            rule_items = list(self.rules[head].items())
+            weights = [score[1] + score[2] for _, score in rule_items]
             for _ in range(graph_num):
                 graph_type = random.choice(['linear', 'branch', 'edge_cycle', 'node_cycle'])
-                candidate_rules = random.choices(list(self.rules[head].items()), 
-                                                 weights = [i[1]+i[2] for i in self.rules[head].values()], k=2)
+                candidate_rules = random.choices(rule_items, weights=weights, k=2)
                 if graph_type == 'linear':
                     mgs = self._create_linear_metagraph(candidate_rules)
                 elif graph_type == 'branch':
@@ -114,14 +117,34 @@ class RuleManager:
     def _update_index(self, rel_to_idx, relations, add_relation):
         if type(add_relation) is not str:
             for item in add_relation:
-                if item not in rel_to_idx.keys():
+                if item not in rel_to_idx:
                     rel_to_idx[item] = self.rel2id_map[item]
                     relations.append(item)
         else:
-            if add_relation not in rel_to_idx.keys():
+            if add_relation not in rel_to_idx:
                 rel_to_idx[add_relation] = self.rel2id_map[add_relation]
                 relations.append(add_relation)
         return relations, rel_to_idx
+
+    def _edge_cycle_empty_positions(self, size):
+        if size not in self._edge_cycle_empty_pos_cache:
+            self._edge_cycle_empty_pos_cache[size] = [
+                (i, j)
+                for i in range(size)
+                for j in range(size)
+                if i != j and not (j == i + 1 and i < size - 1)
+            ]
+        return self._edge_cycle_empty_pos_cache[size]
+
+    def _node_cycle_empty_positions(self, size):
+        if size not in self._node_cycle_empty_pos_cache:
+            self._node_cycle_empty_pos_cache[size] = [
+                (i, j)
+                for i in range(size)
+                for j in range(size)
+                if i != j and not (j == i + 1 and i < size - 2)
+            ]
+        return self._node_cycle_empty_pos_cache[size]
         
     def _create_linear_metagraph(self, relations_seq):
 
@@ -167,7 +190,7 @@ class RuleManager:
             A, rel_to_idx = self._padding_chain(rel_seq)
             anchors = (0, len(rel_seq))
             add_relation =  random.choice(add_seq)
-            empty_pos = [(i, j) for i in range(A.shape[0]) for j in range(A.shape[1]) if i != j and A[i, j] == -1]
+            empty_pos = self._edge_cycle_empty_positions(A.shape[0])
             (i, j) = random.choice(empty_pos)
             A[i, j] = self.rel2id_map[add_relation]
 
@@ -190,7 +213,7 @@ class RuleManager:
             A_1[:A.shape[0], :A.shape[1]] = A
             A = A_1
 
-            empty_pos = [(i, j) for i in range(A.shape[0]) for j in range(A.shape[1]) if i != j and A[i, j] == -1]
+            empty_pos = self._node_cycle_empty_positions(A.shape[0])
             add_relations =  random.choices(add_seq, k=2)
             (i, j) = random.choice(empty_pos)
             A[i, -1] = self.rel2id_map[add_relations[0]]

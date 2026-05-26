@@ -17,26 +17,44 @@ class MetaGraphEvaluator:
         self.last_score_matrix: Optional[csr_matrix] = None
         
         self.last_anchor: Optional[Tuple[int, int]] = None
+        self._identity = identity(self.N, dtype=np.float32, format='csr')
+        self._empty_matrix = csr_matrix((self.N, self.N), dtype=np.float32)
+        self._adj_parse_cache = {}
+        self._anchor_cache = {}
+
+    @staticmethod
+    def _adj_cache_key(A_rel: np.ndarray):
+        if not isinstance(A_rel, np.ndarray):
+            A_rel = np.asarray(A_rel)
+        return A_rel.shape, A_rel.dtype.str, A_rel.tobytes()
 
     # ------------------------ KG Matrix Retrieval ------------------------
     def _get_rel_matrix(self, rel_id: int) -> csr_matrix:
 
         rel_name = self.data.rdict.idx2rel.get(rel_id)
         if rel_name is None:
-            return csr_matrix((self.N, self.N), dtype=np.float32)
+            return self._empty_matrix
+
+        if hasattr(self.data, '_get_rel_matrix'):
+            return self.data._get_rel_matrix(rel_name)
         
         if hasattr(self.data, 'matrix_cache') and rel_name in self.data.matrix_cache:
             return self.data.matrix_cache[rel_name]
             
         pairs = self.data.graph_r2ht.get(rel_name, [])
         if not pairs:
-            return csr_matrix((self.N, self.N), dtype=np.float32)
+            mat = csr_matrix((self.N, self.N), dtype=np.float32)
+            if hasattr(self.data, 'matrix_cache'):
+                self.data.matrix_cache[rel_name] = mat
+            return mat
             
         pairs_arr = np.array(pairs)
         heads = pairs_arr[:, 0]
         tails = pairs_arr[:, 1]
         data = np.ones(len(heads), dtype=np.float32)
         mat = csr_matrix((data, (heads, tails)), shape=(self.N, self.N))
+        if hasattr(self.data, 'matrix_cache'):
+            self.data.matrix_cache[rel_name] = mat
         
         return mat
 
@@ -54,10 +72,10 @@ class MetaGraphEvaluator:
         nh = int(M_h.nnz)
         head_coverage = float(support / nh) if nh > 0 else 0.0
 
-        body_row_nnzs = np.asarray(M_b.getnnz(axis=1)).ravel()
-        and_row_nnzs = np.asarray(M_and.getnnz(axis=1)).ravel()
-        valid_body = int(np.count_nonzero(body_row_nnzs > 0))
-        valid_pca = int(np.count_nonzero((body_row_nnzs > 0) & (and_row_nnzs > 0)))
+        body_has_rows = np.diff(M_b.indptr) > 0
+        and_has_rows = np.diff(M_and.indptr) > 0
+        valid_body = int(np.count_nonzero(body_has_rows))
+        valid_pca = int(np.count_nonzero(body_has_rows & and_has_rows))
         pca_conf = float(valid_pca / valid_body) if valid_body > 0 else 0.0
 
         return support, confidence, head_coverage, pca_conf
@@ -66,6 +84,11 @@ class MetaGraphEvaluator:
     def _build_edges_from_A(self, A_rel: np.ndarray) -> Tuple[List[List[Tuple[int, int]]], np.ndarray, np.ndarray, List[List[Tuple[int, int]]]]:
         if not isinstance(A_rel, np.ndarray):
             A_rel = np.asarray(A_rel)
+        key = self._adj_cache_key(A_rel)
+        cached = self._adj_parse_cache.get(key)
+        if cached is not None:
+            return cached
+
         k = A_rel.shape[0]
         A_bin = (A_rel != -1)
         indeg = A_bin.sum(axis=0).astype(int).ravel()
@@ -76,10 +99,12 @@ class MetaGraphEvaluator:
         for u in range(k):
             vs = np.flatnonzero(A_bin[u]).tolist()
             for v in vs:
-                rid = A_rel[u, v]
+                rid = int(A_rel[u, v])
                 edges_by_u[u].append((rid, v))
                 in_edges_by_v[v].append((u, rid))
-        return edges_by_u, indeg, outdeg, in_edges_by_v
+        parsed = (edges_by_u, indeg, outdeg, in_edges_by_v)
+        self._adj_parse_cache[key] = parsed
+        return parsed
     
     def _compute_best_successor(self, k: int, edges_by_u: List[List[Tuple[int, int]]]):
         @lru_cache(maxsize=None)
@@ -110,6 +135,11 @@ class MetaGraphEvaluator:
         try:
             if not isinstance(A_rel, np.ndarray): A_rel = np.asarray(A_rel)
             if A_rel.ndim != 2 or A_rel.shape[0] != A_rel.shape[1] or A_rel.shape[0] == 0: return None
+            key = self._adj_cache_key(A_rel)
+            if key in self._anchor_cache:
+                self.last_anchor = self._anchor_cache[key]
+                return self.last_anchor
+
             k = A_rel.shape[0]
             edges_by_u, indeg, outdeg, _ = self._build_edges_from_A(A_rel)
             best_succ, _, dist = self._compute_best_successor(k, edges_by_u)
@@ -135,9 +165,12 @@ class MetaGraphEvaluator:
             start = int(cands[0][0])
             end = _trace_end(start)
             
-            if start == end and k > 1: return None # A single node graph is a valid case, otherwise start==end is trivial.
+            if start == end and k > 1:
+                self._anchor_cache[key] = None
+                return None # A single node graph is a valid case, otherwise start==end is trivial.
             
             self.last_anchor = (start, end)
+            self._anchor_cache[key] = self.last_anchor
             return self.last_anchor
         except Exception:
             return None
@@ -174,21 +207,21 @@ class MetaGraphEvaluator:
         self.last_anchor = anchor
 
         _, _, _, in_edges_by_v = self._build_edges_from_A(A_rel)
+        candidate_nodes = tuple(
+            v_idx for v_idx, in_edges in enumerate(in_edges_by_v)
+            if v_idx != start_node and in_edges
+        )
 
 
         node_states: Dict[int, csr_matrix] = {}
-        node_states[start_node] = identity(N, dtype=np.float32, format='csr')
+        node_states[start_node] = self._identity
 
         # 2. Iterative propagation
         for _ in range(k):
             updates = {} 
 
-            for v_idx in range(k):
-                if v_idx == start_node: continue
-                
+            for v_idx in candidate_nodes:
                 in_edges = in_edges_by_v[v_idx]
-                if not in_edges: continue
-
 
                 incoming_path_mats: List[csr_matrix] = []
                 for u_idx, rel_id in in_edges:
@@ -223,7 +256,7 @@ class MetaGraphEvaluator:
             node_states.update(updates)
         
         # 3. Get final rule body matrix
-        M_b = node_states.get(end_node, csr_matrix((N, N), dtype=np.float32))
+        M_b = node_states.get(end_node, self._empty_matrix)
         
         if M_b.nnz > 0:
             M_b.data[:] = 1.0 
