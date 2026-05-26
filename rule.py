@@ -22,6 +22,7 @@ class RuleManager:
         self.rel2id_map = self.data.rdict.rel2idx
         self._edge_cycle_empty_pos_cache = {}
         self._node_cycle_empty_pos_cache = {}
+        self._chain_padding_cache = {}
 
     def _passes_quality(self, support, confidence, coverage, pca_confidence):
         if support <= 0 or confidence <= 0 or coverage <= 0 or pca_confidence <= 0:
@@ -101,18 +102,29 @@ class RuleManager:
             f"Initial metagraph generation complete: {total_num} generated, "
             f"{filter_num} low-quality candidates filtered, size distribution: {size_stats}"
         )
+        if hasattr(self.evaluator, "eval_cache_hits"):
+            self.logger.info(
+                f"Initial metagraph evaluator cache: "
+                f"{self.evaluator.eval_cache_hits} hits, {self.evaluator.eval_cache_misses} misses"
+            )
         return metagraphs_by_size
 
     def _padding_chain(self,seq):
         """
         Pad linear relation matrix: input relation sequence, output adjacency matrix and relation mapping
         """
-        n = len(seq)
-        A = np.full((n + 1, n + 1), fill_value=-1, dtype=np.int32)
-        rel_to_idx = {i:self.rel2id_map[i] for i in seq}
-        for i in range(n): 
-            A[i, i + 1] = rel_to_idx[seq[i]]  # Note: same position can only have one edge when writing relation id
-        return A, rel_to_idx
+        key = tuple(seq)
+        cached = self._chain_padding_cache.get(key)
+        if cached is None:
+            n = len(key)
+            A = np.full((n + 1, n + 1), fill_value=-1, dtype=np.int32)
+            rel_to_idx = {i:self.rel2id_map[i] for i in key}
+            for i in range(n):
+                A[i, i + 1] = rel_to_idx[key[i]]  # Note: same position can only have one edge when writing relation id
+            cached = (A, rel_to_idx)
+            self._chain_padding_cache[key] = cached
+        A, rel_to_idx = cached
+        return A.copy(), dict(rel_to_idx)
 
     def _update_index(self, rel_to_idx, relations, add_relation):
         if type(add_relation) is not str:

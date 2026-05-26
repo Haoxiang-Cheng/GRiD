@@ -10,16 +10,16 @@ training:
 
 rule_learning:
   max_len: 3
-  anchor_num: 500
+  anchor_num: 200
   graph_num: 50
   rule_min_support: 2
 
 diffusion:
-  time_steps: 500
+  time_steps: 150
   hidden_dim: 128
-  batch_size: 16
-  generated_density_threshold: 0.0
-  sample_timesteps: 50
+  batch_size: 32
+  generated_density_threshold: 0.1
+  sample_timesteps: 10
   epochs: 20
 
 prediction:
