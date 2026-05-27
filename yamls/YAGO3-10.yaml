@@ -11,7 +11,7 @@ training:
 rule_learning:
   max_len: 3
   anchor_num: 200
-  graph_num: 50
+  graph_num: 20
   rule_min_support: 2
 
 diffusion:

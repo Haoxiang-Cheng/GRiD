@@ -46,6 +46,7 @@ class ReinforcementLearningTrainer:
         self.metrics_history = []
         self.loss_history = []
         self.metagraph_eval_cache = {}
+        self.eval_dedup_stats = defaultdict(int)
         self._reward_baseline = None
         self._rl_start_index = None
         self._epoch_idx = 0
@@ -68,6 +69,74 @@ class ReinforcementLearningTrainer:
 
         summary = float(np.mean(rewards)) if rewards else 0.0
         return rewards, summary
+
+    def _mg_key(self, rel, A, rel_to_idx):
+        try:
+            a_bytes = np.asarray(A).tobytes()
+            rti_bytes = str(sorted((rel_to_idx or {}).items())).encode('utf-8')
+            return hashlib.sha1(
+                b'|'.join([str(rel).encode('utf-8'), a_bytes, rti_bytes])
+            ).hexdigest()
+        except Exception as e:
+            if self.logger:
+                self.logger.error(f"Failed to generate key for mg: {e}")
+            return None
+
+    def _evaluate_unique_metagraphs(self, rel: str, metagraphs: List[Dict]) -> Dict[str, int]:
+        stats = {
+            'generated': len(metagraphs),
+            'unique': 0,
+            'duplicates': 0,
+            'cache_hits': 0,
+            'evaluated': 0,
+            'failed': 0,
+            'invalid_key': 0,
+        }
+
+        key_to_indices = defaultdict(list)
+        key_to_metagraph = {}
+        for idx, metagraph in enumerate(metagraphs):
+            A = metagraph.get('adjacency_matrix')
+            if A is None:
+                stats['invalid_key'] += 1
+                continue
+
+            key = self._mg_key(rel, A, metagraph.get('rel_to_idx'))
+            if key is None:
+                stats['invalid_key'] += 1
+                continue
+
+            key_to_indices[key].append(idx)
+            key_to_metagraph.setdefault(key, metagraph)
+
+        stats['unique'] = len(key_to_indices)
+        stats['duplicates'] = max(0, stats['generated'] - stats['invalid_key'] - stats['unique'])
+
+        for key, indices in key_to_indices.items():
+            if key in self.metagraph_eval_cache:
+                score = self.metagraph_eval_cache[key]
+                stats['cache_hits'] += 1
+            else:
+                metagraph = key_to_metagraph[key]
+                try:
+                    score = self.evaluator.evaluate_metagraph(
+                        metagraph['adjacency_matrix'],
+                        rel,
+                        metagraph.get('rel_to_idx', {}),
+                        anchor=metagraph.get('anchors')
+                    )
+                    self.metagraph_eval_cache[key] = score
+                    stats['evaluated'] += 1
+                except Exception as e:
+                    stats['failed'] += len(indices)
+                    if self.logger:
+                        self.logger.warning(f"Failed to evaluate metagraph for rel '{rel}': {e}. Skipping.")
+                    continue
+
+            for idx in indices:
+                metagraphs[idx]['score'] = score
+
+        return stats
     
     def generate_and_evaluate_metagraphs(self, rel: str, num_samples: int) -> List[Dict]:
 
@@ -79,37 +148,21 @@ class ReinforcementLearningTrainer:
                 density_threshold=self.generated_density_threshold
             )
             
-            # 2. Evaluate each metagraph and filter
+            eval_stats = self._evaluate_unique_metagraphs(rel, initial_generated_metagraphs)
+            for key, value in eval_stats.items():
+                self.eval_dedup_stats[key] += value
+            if self.logger and eval_stats['duplicates']:
+                self.logger.debug(
+                    f"Relation {rel}: generated {eval_stats['generated']} MG, "
+                    f"unique {eval_stats['unique']}, duplicates {eval_stats['duplicates']}, "
+                    f"cache hits {eval_stats['cache_hits']}, evaluated {eval_stats['evaluated']}"
+                )
+
             kept_metagraphs = []
             kept_trajectories = []
             for i, metagraph in enumerate(initial_generated_metagraphs):
-                A = metagraph.get('adjacency_matrix')
-                if A is None:
+                if 'score' not in metagraph:
                     continue
-
-                try:
-                    a_bytes = np.asarray(A).tobytes()
-                    rel_to_idx_bytes = str(sorted(metagraph.get('rel_to_idx', {}).items())).encode('utf-8')
-                    key_src = (str(rel).encode('utf-8'), a_bytes, rel_to_idx_bytes)
-                    key = hashlib.sha1(b'|'.join(key_src)).hexdigest()
-                except Exception:
-                    continue # Skip if cannot generate key
-
-                if key in self.metagraph_eval_cache:
-                    support, confidence, coverage, pca_conf = self.metagraph_eval_cache[key]
-                else:
-                    try:
-                        support, confidence, coverage, pca_conf = self.evaluator.evaluate_metagraph(
-                            metagraph['adjacency_matrix'], rel, metagraph.get('rel_to_idx', {})
-                        )
-                        self.metagraph_eval_cache[key] = (support, confidence, coverage, pca_conf)
-                    except Exception as e:
-                        if self.logger:
-                            self.logger.warning(f"Failed to evaluate metagraph for rel '{rel}': {e}. Skipping.")
-                        continue
-                
-
-                metagraph['score'] = (support, confidence, coverage, pca_conf)
                 kept_metagraphs.append(metagraph)
                 kept_trajectories.append(initial_trajectories[i])
 
@@ -132,6 +185,7 @@ class ReinforcementLearningTrainer:
         for epoch in range(self.rl_epochs):
             iter_start_time = time.time()
             self._epoch_idx = epoch
+            epoch_dedup_start = dict(self.eval_dedup_stats)
             if self.logger:
                 self.logger.info(f"RL Epoch {epoch + 1}/{self.rl_epochs}")
 
@@ -189,6 +243,17 @@ class ReinforcementLearningTrainer:
                     f"Epoch {epoch+1}: Added {num_added} MG | "
                     f"Time {iter_duration:.4f}s"
                 )
+                epoch_dedup = {
+                    key: self.eval_dedup_stats.get(key, 0) - epoch_dedup_start.get(key, 0)
+                    for key in ('generated', 'unique', 'duplicates', 'cache_hits', 'evaluated', 'failed', 'invalid_key')
+                }
+                self.logger.info(
+                    f"Epoch {epoch+1} metagraph dedup stats: "
+                    f"generated {epoch_dedup['generated']}, unique {epoch_dedup['unique']}, "
+                    f"duplicates {epoch_dedup['duplicates']}, cache hits {epoch_dedup['cache_hits']}, "
+                    f"evaluated {epoch_dedup['evaluated']}, failed {epoch_dedup['failed']}, "
+                    f"invalid keys {epoch_dedup['invalid_key']}"
+                )
 
         if self.rl_epochs > 0:
             avg_rl_time = total_rl_time / self.rl_epochs
@@ -245,16 +310,6 @@ class ReinforcementLearningTrainer:
         final_by_size = defaultdict(list)
         existing_keys = set()
 
-        def _mg_key(rel, A, rel_to_idx):
-            try:
-                a_bytes = np.asarray(A).tobytes()
-                rti_bytes = str(sorted((rel_to_idx or {}).items())).encode('utf-8')
-                return hashlib.sha1(b'|'.join([str(rel).encode('utf-8'), a_bytes, rti_bytes])).hexdigest()
-            except Exception as e :
-                if self.logger: 
-                    self.logger.error(f"Failed to generate key for mg: {e}")
-                return None
-
         training_count = 0
         if self.training_metagraphs:
             for size, mgs in self.training_metagraphs.items():
@@ -263,7 +318,7 @@ class ReinforcementLearningTrainer:
                     A = mg.get('adjacency_matrix')
                     if rel is None or A is None:
                         continue
-                    key = _mg_key(rel, A, mg.get('rel_to_idx'))
+                    key = self._mg_key(rel, A, mg.get('rel_to_idx'))
                     if key and key not in existing_keys:
                         final_by_size[size].append(mg)
                         existing_keys.add(key)
@@ -273,24 +328,56 @@ class ReinforcementLearningTrainer:
 
         rules_per_rel = {rel: len(bodies) for rel, bodies in rules.items()}
         total_generated = 0
+        total_candidates = 0
+        total_existing_filtered = 0
+        total_duplicate_filtered = 0
+        total_eval_cache_hits = 0
+        total_unique_evaluated = 0
         active_rules = [(rel, rule_count) for rel, rule_count in rules_per_rel.items() if rule_count > 0]
         for rel, rule_count in tqdm(active_rules, desc="Final metagraph generation"):
             num_to_generate = 20
-            
-            new_mgs,_ = self.generate_and_evaluate_metagraphs(rel, num_samples=int(num_to_generate * 1.5))
-            
-            collected_count = 0
-            if new_mgs is None: continue
-            for mg  in new_mgs:
-                if collected_count >= num_to_generate:
+
+            candidate_mgs, _ = self.diffusion.generate_for_relation(
+                head_rel_name=rel,
+                num_samples=int(num_to_generate * 1.5),
+                density_threshold=self.generated_density_threshold
+            )
+
+            selected_mgs = []
+            selected_keys = set()
+            total_candidates += len(candidate_mgs or [])
+            if candidate_mgs is None:
+                continue
+            for mg in candidate_mgs:
+                if len(selected_mgs) >= num_to_generate:
                     break
-                key = _mg_key(rel, mg['adjacency_matrix'], mg.get('rel_to_idx'))
+                key = self._mg_key(rel, mg.get('adjacency_matrix'), mg.get('rel_to_idx'))
+                if key is None:
+                    continue
+                if key in existing_keys:
+                    total_existing_filtered += 1
+                    continue
+                if key in selected_keys:
+                    total_duplicate_filtered += 1
+                    continue
+                selected_keys.add(key)
+                selected_mgs.append(mg)
+
+            eval_stats = self._evaluate_unique_metagraphs(rel, selected_mgs)
+            total_eval_cache_hits += eval_stats['cache_hits']
+            total_unique_evaluated += eval_stats['evaluated']
+
+            collected_count = 0
+            for mg in selected_mgs:
+                if 'score' not in mg:
+                    continue
+                key = self._mg_key(rel, mg['adjacency_matrix'], mg.get('rel_to_idx'))
                 if key and key not in existing_keys:
                     size = mg['adjacency_matrix'].shape[0]
                     final_by_size[size].append(mg)
                     existing_keys.add(key)
                     collected_count += 1
-            
+
             total_generated += collected_count
 
         total_final = sum(len(v) for v in final_by_size.values())
@@ -300,6 +387,12 @@ class ReinforcementLearningTrainer:
                              f"from {len(active_rules)} relations).")
             size_stats = {k: len(v) for k, v in final_by_size.items()}
             self.logger.info(f"Final metagraph size distribution: {size_stats}")
+            self.logger.info(
+                f"Final generation dedup stats: candidates {total_candidates}, "
+                f"existing filtered {total_existing_filtered}, "
+                f"duplicates filtered {total_duplicate_filtered}, "
+                f"eval cache hits {total_eval_cache_hits}, unique evaluated {total_unique_evaluated}"
+            )
 
         return final_by_size
 

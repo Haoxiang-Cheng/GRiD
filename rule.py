@@ -1,6 +1,7 @@
 from tqdm import tqdm
 import numpy as np
 import random
+import hashlib
 from collections import defaultdict
 from evaluator import MetaGraphEvaluator
 
@@ -29,6 +30,16 @@ class RuleManager:
             return False
         min_support = float(self.rule_min_support)
         return support >= min_support
+
+    def _mg_key(self, rel, mg):
+        try:
+            a_bytes = np.asarray(mg.get('adjacency_matrix')).tobytes()
+            rti_bytes = str(sorted((mg.get('rel_to_idx') or {}).items())).encode('utf-8')
+            return hashlib.sha1(
+                b'|'.join([str(rel).encode('utf-8'), a_bytes, rti_bytes])
+            ).hexdigest()
+        except Exception:
+            return None
 
 
     def load_examples(self, rel, path_dict, show_progress=False):
@@ -59,12 +70,17 @@ class RuleManager:
     def merge_rules_to_metagraphs(self, graph_num = 500):
         metagraphs_by_size = defaultdict(list)
         total_num = 0;filter_num = 0
+        total_candidates = 0
+        total_unique_candidates = 0
+        total_duplicate_candidates = 0
         active_heads = [head for head in self.heads if self.rules[head] != {}]
         total_steps = len(active_heads) * graph_num
         progress = tqdm(total=total_steps, desc="Generating metagraphs")
         for head in active_heads:
             rule_items = list(self.rules[head].items())
             weights = [score[1] + score[2] for _, score in rule_items]
+            candidate_entries = []
+            unique_candidates = {}
             for _ in range(graph_num):
                 graph_type = random.choice(['linear', 'branch', 'edge_cycle', 'node_cycle'])
                 candidate_rules = random.choices(rule_items, weights=weights, k=2)
@@ -79,22 +95,44 @@ class RuleManager:
 
                 for mg in mgs:
                     mg['explains'] = head
+                    key = self._mg_key(head, mg)
+                    candidate_entries.append((key, mg))
+                    if key is not None and key not in unique_candidates:
+                        unique_candidates[key] = mg
+                progress.update(1)
+
+            score_by_key = {}
+            total_candidates += len(candidate_entries)
+            total_unique_candidates += len(unique_candidates)
+            total_duplicate_candidates += max(0, len(candidate_entries) - len(unique_candidates))
+
+            for key, mg in unique_candidates.items():
+                try:
+                    score_by_key[key] = self.evaluator.evaluate_metagraph(
+                        A_rel=mg['adjacency_matrix'], target_rel=head, rel_value_map=mg['rel_to_idx'], anchor=mg["anchors"])
+                except Exception as e:
+                    score_by_key[key] = (0, 0.0, 0.0, 0.0)
+                    self.logger.warning(f"Error {e}.")
+
+            for key, mg in candidate_entries:
+                if key is None:
                     try:
                         supp, conf, cov, pca = self.evaluator.evaluate_metagraph(
                             A_rel=mg['adjacency_matrix'], target_rel=head, rel_value_map=mg['rel_to_idx'], anchor=mg["anchors"])
-                    except Exception as e :
+                    except Exception as e:
                         supp, conf, cov, pca = 0, 0.0, 0.0, 0.0
                         self.logger.warning(f"Error {e}.")
+                else:
+                    supp, conf, cov, pca = score_by_key.get(key, (0, 0.0, 0.0, 0.0))
 
-                    if not self._passes_quality(supp, conf, cov, pca):
-                        filter_num += 1
-                        continue
-                    
-                    mg["score"] = (supp, conf, cov, pca)
-                    size = mg['adjacency_matrix'].shape[0]
-                    metagraphs_by_size[size].append(mg)
-                    total_num += 1
-                progress.update(1)
+                if not self._passes_quality(supp, conf, cov, pca):
+                    filter_num += 1
+                    continue
+
+                mg["score"] = (supp, conf, cov, pca)
+                size = mg['adjacency_matrix'].shape[0]
+                metagraphs_by_size[size].append(mg)
+                total_num += 1
         progress.close()
     
         size_stats = {key: len(metagraphs_by_size[key]) for key in sorted(metagraphs_by_size)}
@@ -107,6 +145,10 @@ class RuleManager:
                 f"Initial metagraph evaluator cache: "
                 f"{self.evaluator.eval_cache_hits} hits, {self.evaluator.eval_cache_misses} misses"
             )
+        self.logger.info(
+            f"Initial metagraph dedup stats: candidates {total_candidates}, "
+            f"unique {total_unique_candidates}, duplicates {total_duplicate_candidates}"
+        )
         return metagraphs_by_size
 
     def _padding_chain(self,seq):
