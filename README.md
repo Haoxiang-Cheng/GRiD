@@ -1,4 +1,4 @@
-# GRiD: Generating Graph-like Rules for Knowledge Graph Reasoning via Diffusion Models
+# Generating Graph-like Rules for Knowledge Graph Reasoning via Diffusion Models
 
 This repository contains the reproducibility code for **GRiD**, a framework for generating graph-like logical rules with diffusion models and applying them to knowledge graph completion (KGC).
 
@@ -19,16 +19,12 @@ GRiD contains two training phases:
 1. **SL pre-training** samples graph-like rule structures from the KG meta-graph, represents rule bodies as adjacency matrices, and trains a Graph Transformer denoising network to reconstruct clean structures from corrupted categorical states.
 2. **RL fine-tuning** treats iterative denoising as a stochastic policy. Generated rules are decoded, grounded on the KG, scored with rule-quality metrics such as coverage, confidence, and PCA-confidence, and used as rewards for policy-gradient optimization.
 
-After training, GRiD generates graph-like rules by reverse diffusion from sampled noise. Final KGC inference combines chain-like and graph-like rule scores:
+After training, GRiD generates graph-like rules by reverse diffusion from sampled noise. Final KGC inference combines chain-like and graph-like rule scores.
 
-```text
-S = (1 - alpha) * S_chain + alpha * S_graph
-```
 
 ## Repository Structure
 
 ```text
-codes/
 |-- main.py                 # End-to-end training and final combined KGC evaluation
 |-- data.py                 # Dataset loading and rule grounding utilities
 |-- rule.py                 # Chain-rule sampling and graph-like rule construction
@@ -43,13 +39,20 @@ codes/
 `-- docs/images/            # README figures
 ```
 
+## Requirements
+
+- Python 3.12
+- PyTorch 2.10.0+cu126
+
 ## Installation
+
+Install the dependencies using:
 
 ```bash
 pip install -r requirements.txt
 ```
 
-The core dependencies are PyTorch, NumPy, SciPy, tqdm, and PyYAML.
+
 
 ## Reproducing Results
 
@@ -82,17 +85,15 @@ Useful reproduction notes:
 
 Each dataset directory under `dataset/` contains:
 
-```text
-entities.txt
-relations.txt
-train.txt
-valid.txt
-test.txt
-facts.txt
-facts.txt.inv
-```
 
-The released configs cover Family, Kinship, UMLS, WN-18RR, FB15K-237, and YAGO3-10.
+* entities.txt: a collection of entities in the KG
+* relations.txt: a collection of relations in the KG
+* facts.txt: a collection of facts in the KG 
+* facts.txt.inv: a collection of facts contain inverse triples
+* train.txt: the model is trained to fit the triples in this data set
+* valid.txt: create a blank file if no validation data is available
+* test.txt: the learned ryles is evaluated on this data set for KG completion task
+
 
 ## Citation
 

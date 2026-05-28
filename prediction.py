@@ -185,15 +185,6 @@ class ADJDataset:
             max_body_nnz = max(max_body_nnz, body_adj.nnz)
             path_count += body_adj.astype(np.float32) * conf[self.score_id]
 
-        if self.is_yago:
-            print(
-                "YAGO chain-score profile "
-                f"rel={rel} rules={len(rel_rules)} skipped={skipped} "
-                f"cache_hit={cache_hits} cache_miss={cache_misses} "
-                f"max_body_nnz={max_body_nnz} "
-                f"max_inverse_pair_estimate={max_inverse_estimate} "
-                f"score_nnz={path_count.nnz} time={time.time() - start_time:.2f}s"
-            )
         return rel, path_count.tocsr()
 
 
@@ -561,14 +552,6 @@ class Prediction:
                     weights.append(float(mg["score"][self.score_id]))
 
             if not mats:
-                if adj_dataset.is_yago:
-                    print(
-                        "YAGO graph-score profile "
-                        f"rel={rel_name} metagraphs={len(rel_mgs)} skipped={skipped} "
-                        f"cache_hit={cache_hits} cache_miss={cache_misses} "
-                        f"max_inverse_pair_estimate={max_inverse_estimate} "
-                        f"score_nnz=0 time={time.time() - start_time:.2f}s"
-                    )
                 continue
             acc = mats[0].astype(np.float32) * weights[0]
             for pred_matrix, weight in zip(mats[1:], weights[1:]):
