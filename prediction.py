@@ -2,7 +2,8 @@ import gc
 import hashlib
 import math
 import random
-from collections import defaultdict
+import time
+from collections import OrderedDict, defaultdict
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -24,11 +25,17 @@ class ADJDataset:
         score_id=3,
         use_buffer=True,
         rule_inv=False,
+        dataset_name=None,
     ):
         self.ent2idx = ent2idx
         self.e_num = len(ent2idx)
         self.idx2rel = idx2rel
-        self.use_buffer = use_buffer and self.e_num <= 50000
+        self.dataset_name = dataset_name
+        self.is_yago = dataset_name == "YAGO3-10"
+        self.yago_body_cache_limit = 1024
+        self.yago_body_cache_max_nnz = 5_000_000
+        self.yago_inverse_pair_threshold = 50_000_000
+        self.use_buffer = use_buffer and (self.e_num <= 50000 or self.is_yago)
         self.score_id = score_id
         self.idx2rel_noinv = {k // 2: v for k, v in idx2rel.items() if "inv_" not in v}
         self.rule_inv = rule_inv
@@ -66,7 +73,8 @@ class ADJDataset:
         gc.collect()
 
         self.identity = identity(self.e_num, format="csr", dtype=bool)
-        self.buffer = {}
+        self.buffer = OrderedDict() if self.is_yago else {}
+        self._inverse_pair_estimate_cache = {}
         self.rules = {}
         self._rels_with_rules = []
 
@@ -85,22 +93,107 @@ class ADJDataset:
         rel = self._rels_with_rules[idx]
         return self.rel2adj(rel)
 
+    @staticmethod
+    def _inverse_relation_name(relation):
+        if relation.startswith("inv_"):
+            return relation[4:]
+        return "inv_" + relation
+
+    def _is_inverse_pair(self, left, right):
+        return self._inverse_relation_name(left) == right
+
+    def _inverse_pair_estimate(self, left):
+        cached = self._inverse_pair_estimate_cache.get(left)
+        if cached is not None:
+            return cached
+
+        mat = self.matrices.get(left)
+        if mat is None or mat.nnz == 0:
+            estimate = 0
+        else:
+            col_counts = np.diff(mat.tocsc().indptr).astype(np.int64, copy=False)
+            estimate = int(np.dot(col_counts, col_counts))
+        self._inverse_pair_estimate_cache[left] = estimate
+        return estimate
+
+    def _should_skip_body(self, body):
+        if not self.is_yago or len(body) < 2:
+            return False, 0
+
+        max_estimate = 0
+        for left, right in zip(body, body[1:]):
+            if self._is_inverse_pair(left, right):
+                estimate = self._inverse_pair_estimate(left)
+                max_estimate = max(max_estimate, estimate)
+                if estimate > self.yago_inverse_pair_threshold:
+                    return True, estimate
+        return False, max_estimate
+
+    def _get_cached_body(self, body):
+        if not self.use_buffer:
+            return None
+        cached = self.buffer.get(body)
+        if cached is None:
+            return None
+        if self.is_yago:
+            self.buffer.move_to_end(body)
+        return cached
+
+    def _cache_body(self, body, body_adj):
+        if not self.use_buffer:
+            return
+        if self.is_yago:
+            if body_adj.nnz > self.yago_body_cache_max_nnz:
+                return
+            self.buffer[body] = body_adj
+            self.buffer.move_to_end(body)
+            while len(self.buffer) > self.yago_body_cache_limit:
+                self.buffer.popitem(last=False)
+        else:
+            self.buffer[body] = body_adj
+
     def rel2adj(self, rel):
+        start_time = time.time()
         path_count = sparse.csr_matrix((self.e_num, self.e_num), dtype=np.float32)
         if rel not in self.rules:
             return rel, path_count.tocsr()
 
+        cache_hits = 0
+        cache_misses = 0
+        skipped = 0
+        max_body_nnz = 0
+        max_inverse_estimate = 0
+        rel_rules = self.rules[rel]
         for body, conf in self.rules[rel].items():
-            if body in self.buffer and self.use_buffer:
-                body_adj = self.buffer[body]
+            skip_body, inverse_estimate = self._should_skip_body(body)
+            max_inverse_estimate = max(max_inverse_estimate, inverse_estimate)
+            if skip_body:
+                skipped += 1
+                continue
+
+            body_adj = self._get_cached_body(body)
+            if body_adj is not None:
+                cache_hits += 1
             else:
+                cache_misses += 1
                 body_adj = self.identity
                 for relation in body:
                     body_adj = body_adj.dot(self.matrices[relation])
-                if self.use_buffer:
-                    self.buffer[body] = body_adj
+                    if body_adj.nnz == 0:
+                        break
+                self._cache_body(body, body_adj)
+            max_body_nnz = max(max_body_nnz, body_adj.nnz)
             path_count += body_adj.astype(np.float32) * conf[self.score_id]
 
+        if self.is_yago:
+            print(
+                "YAGO chain-score profile "
+                f"rel={rel} rules={len(rel_rules)} skipped={skipped} "
+                f"cache_hit={cache_hits} cache_miss={cache_misses} "
+                f"max_body_nnz={max_body_nnz} "
+                f"max_inverse_pair_estimate={max_inverse_estimate} "
+                f"score_nnz={path_count.nnz} time={time.time() - start_time:.2f}s"
+            )
         return rel, path_count.tocsr()
 
 
@@ -119,6 +212,7 @@ class Prediction:
             self.rdict.idx2rel,
             score_id=self.score_id,
             rule_inv=args.rule_inv,
+            dataset_name=getattr(args, "dataset", None),
         )
         self.adj_dataset_eval = ADJDataset(
             self.fact_rdf + self.train_rdf,
@@ -127,6 +221,7 @@ class Prediction:
             self.rdict.idx2rel,
             use_buffer=True,
             score_id=self.score_id,
+            dataset_name=getattr(args, "dataset", None),
         )
 
         self.truth = defaultdict(list)
