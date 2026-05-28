@@ -485,6 +485,34 @@ class Prediction:
             return 0.0
         return float(score[1]) + float(score[2])
 
+    def _should_skip_yago_metagraph(self, mg, adj_dataset, idx2rel):
+        if not adj_dataset.is_yago:
+            return False, 0
+
+        A = mg.get("adjacency_matrix")
+        if not isinstance(A, np.ndarray):
+            A = np.asarray(A)
+        if A.ndim != 2 or A.shape[0] != A.shape[1] or A.shape[0] < 3:
+            return False, 0
+
+        edges_by_u, _, _ = self._mg_parse_adj(A)
+        max_estimate = 0
+        for _, mid_edges in enumerate(edges_by_u):
+            for left_id, mid_node in mid_edges:
+                left_name = idx2rel.get(left_id)
+                if left_name is None:
+                    continue
+                for right_id, _ in edges_by_u[mid_node]:
+                    right_name = idx2rel.get(right_id)
+                    if right_name is None:
+                        continue
+                    if adj_dataset._is_inverse_pair(left_name, right_name):
+                        estimate = adj_dataset._inverse_pair_estimate(left_name)
+                        max_estimate = max(max_estimate, estimate)
+                        if estimate > adj_dataset.yago_inverse_pair_threshold:
+                            return True, estimate
+        return False, max_estimate
+
     def _build_graph_scores(self, metagraphs, rel=None, eval=False, show_progress=True, rule_prediction_percentage=1.0):
         adj_dataset = self.adj_dataset if not eval else self.adj_dataset_eval
         csr_mats_by_name = adj_dataset.matrices
@@ -495,7 +523,12 @@ class Prediction:
 
         rel_iter = tqdm(rel_list, desc="Building graph-rule scores") if show_progress else rel_list
         for rel_name in rel_iter:
+            start_time = time.time()
             mats, weights = [], []
+            skipped = 0
+            cache_hits = 0
+            cache_misses = 0
+            max_inverse_estimate = 0
             rel_mgs = self._select_top_percentage(
                 mg_by_rel.get(rel_name, []),
                 rule_prediction_percentage,
@@ -505,21 +538,51 @@ class Prediction:
                 key = self._mg_cache_key(mg)
                 pred_matrix = self._mg_pred_cache.get(key)
                 if pred_matrix is None:
+                    if adj_dataset.is_yago:
+                        skip_mg, inverse_estimate = self._should_skip_yago_metagraph(
+                            mg, adj_dataset, idx2rel
+                        )
+                        max_inverse_estimate = max(max_inverse_estimate, inverse_estimate)
+                        if skip_mg:
+                            skipped += 1
+                            self._mg_pred_cache[key] = csr_matrix(
+                                (self.e_num, self.e_num), dtype=bool
+                            )
+                            continue
+                    cache_misses += 1
                     pred_matrix = self._compute_metagraph_matrix(
                         mg, csr_mats_by_name, idx2rel
                     )
                     self._mg_pred_cache[key] = pred_matrix
+                else:
+                    cache_hits += 1
                 if pred_matrix.nnz > 0:
                     mats.append(pred_matrix)
                     weights.append(float(mg["score"][self.score_id]))
 
             if not mats:
+                if adj_dataset.is_yago:
+                    print(
+                        "YAGO graph-score profile "
+                        f"rel={rel_name} metagraphs={len(rel_mgs)} skipped={skipped} "
+                        f"cache_hit={cache_hits} cache_miss={cache_misses} "
+                        f"max_inverse_pair_estimate={max_inverse_estimate} "
+                        f"score_nnz=0 time={time.time() - start_time:.2f}s"
+                    )
                 continue
             acc = mats[0].astype(np.float32) * weights[0]
             for pred_matrix, weight in zip(mats[1:], weights[1:]):
                 acc += pred_matrix.astype(np.float32) * weight
             if acc.nnz > 0:
                 scores[rel_name] = acc.tocsr()
+            if adj_dataset.is_yago:
+                print(
+                    "YAGO graph-score profile "
+                    f"rel={rel_name} metagraphs={len(rel_mgs)} skipped={skipped} "
+                    f"cache_hit={cache_hits} cache_miss={cache_misses} "
+                    f"max_inverse_pair_estimate={max_inverse_estimate} "
+                    f"score_nnz={acc.nnz} time={time.time() - start_time:.2f}s"
+                )
         return scores
 
     def _target_triples(self, pred_num=None, rel=None, eval=False):

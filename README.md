@@ -1,22 +1,46 @@
-# GRiD: Graph-based Rule Diffusion for Knowledge Graph Completion
+# GRiD: Generating Graph-like Rules for Knowledge Graph Reasoning via Diffusion Models
 
-This repository contains the implementation of GRiD, a framework for generating graph-like logical rules with a discrete diffusion model and applying them to knowledge graph completion.
+This repository contains the reproducibility code for **GRiD**, a framework for generating graph-like logical rules with diffusion models and applying them to knowledge graph completion (KGC).
 
-## Project Structure
+GRiD addresses a limitation of traditional rule-based KG reasoning: most rule mining methods focus on chain-like rules, while many KG relations require graph-like rule bodies with branches, cycles, or overlapping constraints. GRiD reformulates graph-like rule discovery as a conditional discrete diffusion process over rule-body adjacency matrices, then optimizes generated rules with reinforcement learning rewards derived from rule-quality metrics.
+
+## Motivation
+
+![GRiD introduction](docs/images/introduction.png)
+
+Existing chain-like rules are interpretable and efficient, but they can be ambiguous when multiple relational constraints must be enforced jointly. Graph-like rules provide more expressive reasoning patterns, but direct mining suffers from exponential search-space growth and non-differentiable rule-quality objectives. GRiD uses diffusion-based generation to explore graph-like rule structures and RL fine-tuning to align generation with symbolic rule quality.
+
+## Method
+
+![GRiD method](docs/images/method.png)
+
+GRiD contains two training phases:
+
+1. **SL pre-training** samples graph-like rule structures from the KG meta-graph, represents rule bodies as adjacency matrices, and trains a Graph Transformer denoising network to reconstruct clean structures from corrupted categorical states.
+2. **RL fine-tuning** treats iterative denoising as a stochastic policy. Generated rules are decoded, grounded on the KG, scored with rule-quality metrics such as coverage, confidence, and PCA-confidence, and used as rewards for policy-gradient optimization.
+
+After training, GRiD generates graph-like rules by reverse diffusion from sampled noise. Final KGC inference combines chain-like and graph-like rule scores:
+
+```text
+S = (1 - alpha) * S_chain + alpha * S_graph
+```
+
+## Repository Structure
 
 ```text
 codes/
-├── main.py                 # Training and final combined KGC evaluation
-├── data.py                 # Dataset loading and rule grounding utilities
-├── rule.py                 # Chain-rule sampling and graph-like rule construction
-├── prediction.py           # Combined chain/graph KGC prediction
-├── evaluator_new.py        # Graph-like rule scoring with sparse matrices
-├── metagraph_diffusion.py  # Conditional discrete diffusion model
-├── RL.py                   # SL pre-training and RL fine-tuning loop
-├── utils.py                # CLI, YAML config, logging, and shared helpers
-├── requirements.txt
-├── dataset/
-└── yamls/
+|-- main.py                 # End-to-end training and final combined KGC evaluation
+|-- data.py                 # Dataset loading and rule grounding utilities
+|-- rule.py                 # Chain-rule sampling and graph-like rule construction
+|-- prediction.py           # Combined chain/graph KGC prediction
+|-- evaluator.py            # Graph-like rule scoring with sparse matrices
+|-- metagraph_diffusion.py  # Conditional discrete diffusion model
+|-- RL.py                   # SL pre-training and RL fine-tuning loop
+|-- utils.py                # CLI, YAML config, logging, and shared helpers
+|-- requirements.txt
+|-- dataset/                # Benchmark datasets
+|-- yamls/                  # Reproduction configs
+`-- docs/images/            # README figures
 ```
 
 ## Installation
@@ -25,67 +49,62 @@ codes/
 pip install -r requirements.txt
 ```
 
-## Usage
+The core dependencies are PyTorch, NumPy, SciPy, tqdm, and PyYAML.
 
-Run with built-in defaults for a dataset:
+## Reproducing Results
+
+All experiment parameters are stored in `yamls/`. To reproduce a dataset result, run `main.py` with the corresponding YAML file:
+
+| Dataset | Config | Command |
+| --- | --- | --- |
+| Family | `yamls/family.yaml` | `python main.py --config yamls/family.yaml` |
+| Kinship | `yamls/kinship.yaml` | `python main.py --config yamls/kinship.yaml` |
+| UMLS | `yamls/umls.yaml` | `python main.py --config yamls/umls.yaml` |
+| WN-18RR | `yamls/wn-18rr.yaml` | `python main.py --config yamls/wn-18rr.yaml` |
+| FB15K-237 | `yamls/fb15k-237.yaml` | `python main.py --config yamls/fb15k-237.yaml` |
+| YAGO3-10 | `yamls/YAGO3-10.yaml` | `python main.py --config yamls/YAGO3-10.yaml` |
+
+Each YAML file contains the dataset name and the parameters for training, rule learning, diffusion, prediction, evaluation, and system settings. Command-line arguments can still override YAML values when needed, for example:
 
 ```bash
-python main.py --dataset family
+python main.py --config yamls/wn-18rr.yaml --pred_num 0
 ```
 
-Use an explicit config file:
+Useful reproduction notes:
 
-```bash
-python main.py --config yamls/wn-18rr.yaml
-```
-
-Override config values from the command line:
-
-```bash
-python main.py --config yamls/kinship.yaml --anchor_num 500 --graph_num 50 --alpha 0.1 --pred_num 5000
-```
-
-Configuration priority is:
-
-1. Command-line arguments
-2. Explicit `--config` YAML file
-3. Built-in defaults
-
-Set `--pred_num 0` to evaluate the full test set. `--alpha` must be between `0` and `1`, because the release path only keeps the combined score:
-
-```text
-S = (1 - alpha) * S_chain + alpha * S_graph
-```
-
-`rule_prediction_percentage` controls only final prediction. It keeps the top fraction of chain rules and graph metagraphs per relation, ranked by `confidence + coverage`; `1.0` uses all rules, while `0.2` uses the top 20%.
-
-Two thresholds are intentionally named by what they control:
-
-- `rule_min_support` filters sampled rules and initial metagraphs by minimum support after metric evaluation.
-- `generated_density_threshold` filters diffusion-generated metagraphs by edge density before metric evaluation.
+- If `num_runs` is not set in the YAML, the code runs five seeds by default: `42`, `1024`, `123`, `456`, and `789`.
+- `pred_num: 5000` evaluates a sampled subset of test queries; use `pred_num: 0` for full test-set evaluation.
+- `alpha` controls the final fusion between chain-like and graph-like rules and must be in `(0, 1)`.
+- `rule_prediction_percentage` keeps the top fraction of chain rules and graph metagraphs per relation, ranked by `confidence + coverage`.
+- Outputs are written to a timestamped folder under `output/`, including `log.txt` with per-run metrics and final mean/variance/std statistics.
 
 ## Datasets
 
-Each dataset directory contains:
+Each dataset directory under `dataset/` contains:
 
-- `entities.txt`
-- `relations.txt`
-- `train.txt`
-- `valid.txt`
-- `test.txt`
-- `facts.txt`
-- `facts.txt.inv`
+```text
+entities.txt
+relations.txt
+train.txt
+valid.txt
+test.txt
+facts.txt
+facts.txt.inv
+```
 
-## Output
-
-Each run creates a timestamped directory under `output/` with the run log and final combined KGC metrics:
-
-- `MRR`
-- `Hits@1`
-- `Hits@10`
-
-The release code intentionally omits chain-only, graph-only, per-relation, and plus-metric experiment branches.
+The released configs cover Family, Kinship, UMLS, WN-18RR, FB15K-237, and YAGO3-10.
 
 ## Citation
 
-If you use this code in your research, please cite the GRiD paper.
+If you find this repository useful, please cite:
+
+```bibtex
+@inproceedings{cheng2026grid,
+  title     = {Generating Graph-like Rules for Knowledge Graph Reasoning via Diffusion Models},
+  author    = {Cheng, Haoxiang and others},
+  booktitle = {Proceedings of the 30th ACM SIGKDD Conference on Knowledge Discovery and Data Mining (KDD '26)},
+  year      = {2026},
+  pages     = {1--14},
+  url       = {https://github.com/Haoxiang-Cheng/GRiD}
+}
+```
