@@ -89,10 +89,10 @@ Each dataset directory under `dataset/` contains:
 * entities.txt: a collection of entities in the KG
 * relations.txt: a collection of relations in the KG
 * facts.txt: a collection of facts in the KG 
-* facts.txt.inv: a collection of facts contain inverse triples
+* facts.txt.inv: a collection of facts containing inverse triples
 * train.txt: the model is trained to fit the triples in this data set
 * valid.txt: create a blank file if no validation data is available
-* test.txt: the learned ryles is evaluated on this data set for KG completion task
+* test.txt: the learned rules are evaluated on this data set for KG completion task
 
 
 ## Citation
@@ -102,10 +102,9 @@ If you find this repository useful, please cite:
 ```bibtex
 @inproceedings{cheng2026grid,
   title     = {Generating Graph-like Rules for Knowledge Graph Reasoning via Diffusion Models},
-  author    = {Cheng, Haoxiang and others},
+  author    = {Haoxiang Cheng, Yunfei Wang, Chao Chen, Kewei Cheng, Zhipeng Lin, Haoxuan Li, Changjun Fan and Shixuan Liu},
   booktitle = {Proceedings of the 30th ACM SIGKDD Conference on Knowledge Discovery and Data Mining (KDD '26)},
   year      = {2026},
-  pages     = {1--14},
-  url       = {https://github.com/Haoxiang-Cheng/GRiD}
+  url       = {https://doi.org/10.1145/3770855.3817814}
 }
 ```
