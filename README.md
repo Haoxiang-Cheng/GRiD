@@ -1,4 +1,4 @@
-# Generating Graph-like Rules for Knowledge Graph Reasoning via Diffusion Models
+# Generating Graph-Like Logical Rules for Knowledge Graph Reasoning via Diffusion Models
 
 This repository contains the reproducibility code for **GRiD**, a framework for generating graph-like logical rules with diffusion models and applying them to knowledge graph completion (KGC).
 
@@ -101,7 +101,7 @@ If you find this repository useful, please cite:
 
 ```bibtex
 @inproceedings{cheng2026grid,
-  title     = {Generating Graph-like Rules for Knowledge Graph Reasoning via Diffusion Models},
+  title     = {Generating Graph-Like Logical Rules for Knowledge Graph Reasoning via Diffusion Models},
   author    = {Haoxiang Cheng, Yunfei Wang, Chao Chen, Kewei Cheng, Zhipeng Lin, Haoxuan Li, Changjun Fan and Shixuan Liu},
   booktitle = {Proceedings of the 30th ACM SIGKDD Conference on Knowledge Discovery and Data Mining (KDD '26)},
   year      = {2026},
